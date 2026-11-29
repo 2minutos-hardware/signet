@@ -1,8 +1,18 @@
-# Contexto del proyecto Signet (nombre provisional)
+# Contexto del proyecto Signet
 
 Este documento recoge las ideas y decisiones de diseño tomadas hasta ahora,
 para que cualquier persona o sesión de Claude pueda continuar sin perder el
 hilo. Si eres una sesión de Claude: lee esto y `LEEME.md` antes de nada.
+
+- **Nombre:** Signet, con archivos `.signet` (antes «sello», un nombre
+  provisional). `.sig` se descartó porque es la extensión de las firmas de
+  GnuPG y de `signify`.
+- **Repositorio:** privado, en `github.com/2minutos-hardware/signet`.
+  - Código GPL-2.0; especificación, documentación y web CC BY 4.0.
+  - `README.md` y la web (`docs/`, GitHub Pages) están en inglés; las notas
+    de diseño, en español.
+  - La web no se activa hasta que el repositorio sea público: con un plan de
+    pago, Pages publicaría en abierto aunque el repositorio sea privado.
 
 ## La idea
 
