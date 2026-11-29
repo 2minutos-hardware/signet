@@ -67,20 +67,28 @@ python3 -m signet reproducir demo_salida/cancion_ana.signet \
 | `signet/__main__.py` | Órdenes: `discografica`, `dispositivo`, `masterizar`, `vender`, `reproducir`, `inspeccionar`, `grabar`, `detectar`, `pcr` |
 | `demo.sh` | La demostración completa |
 
-## Limitaciones conocidas de esta fase
+## Limitaciones
 
-- **Nivel N3**: el reproductor corre en espacio de usuario y escribe el audio
-  en claro (aquí, en un WAV que hace de "tarjeta de sonido"). Sirve para
-  demostrar el formato, **no** como protección real. Eso llega con N2 (módulo de
-  kernel + Secure Boot + lockdown) y N1 (TrustZone / DAC seguro).
+Del reproductor N3 de esta fase (resueltas en los niveles siguientes):
+
+- **Corre en espacio de usuario** y escribe el audio en claro (aquí, en un WAV
+  que hace de «tarjeta de sonido»). Sirve para demostrar el formato, **no**
+  como protección real. N2 (módulo de kernel, Secure Boot y lockdown) y N1
+  (TrustZone con OP-TEE) ya existen como prototipos: véanse `FASE2.md` y
+  `n1/LEEME.md`.
+- **Sella a PCR exactos** (7 y 23), sin `PolicyAuthorize`: una actualización
+  de BIOS que cambie el PCR 7 invalidaría las licencias. N2 ya no tiene este
+  problema: usa `PolicyAuthorize` con UKI aprobadas por la autoridad y un
+  contador NV para revocar versiones antiguas.
+
+Del proyecto en general (todavía pendientes en todos los niveles):
+
 - Audio **PCM**, no FLAC ni Opus, y cifrado de la trama completa en vez de
   cifrado selectivo dentro del códec.
 - Sin **atestación**: la tienda confía en la clave pública que le dan, sin
-  comprobar que viene de un TPM auténtico.
+  comprobar que viene de un TPM o un TEE auténtico.
 - Sin **llave personal**, emparejamiento de varios dispositivos, transferencia
-  ni contador antirrepetición.
-- Sellado a **PCR exactos**, sin `PolicyAuthorize`: una actualización de BIOS
-  que cambie el PCR 7 invalidaría las licencias.
+  ni contador antirrepetición para las transferencias.
 - Una sola firma (la discográfica también hace de tienda).
 - La marca de agua es básica: sobrevive a retraso, cambio de volumen, filtrado
   y ruido, pero no se ha probado contra compresión MP3 ni remuestreo. La

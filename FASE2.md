@@ -17,8 +17,8 @@ actualización (UKI nueva) no hace perder las compras**, gracias a
 | `n2/modulo/signet_plat_kernel.c` | SHA-256, HMAC y AES de `lib/crypto`, ECDH con kpp y `tpm_transmit_cmd` |
 | `n2/modulo/signet_uapi.h`, `signet_config.h` | Interfaz con el espacio de usuario; PCR y formato de reglas fijos |
 | `n2/modulo/generar_autoridad.py` | Genera `signet_autoridad.h`: la clave pública de la autoridad, compilada en el módulo |
-| `n2/arranque/signet_arranque.c` | Lo que hace el initramfs (C estático): `enter-initrd`, cargar S con la firma de `/.extra/tpm2-pcr-signature.json` (o aprovisionar) y cerrar la fase siempre |
-| `n2/firmar_estado.py` | La autoridad: calcula el PCR 11 tras unos sucesos y firma su política (formato de `systemd-measure`) |
+| `n2/arranque/signet_arranque.c` | Lo que hace el initramfs (C estático): marca `enter-initrd`; carga S con la aprobación local de esta UKI (o aprovisiona); convierte las aprobaciones nuevas de la autoridad; aplica la revocación; y cierra siempre la fase. Con el sistema arrancado, `convertir` aprueba una UKI antes de reiniciar con ella |
+| `n2/firmar_estado.py` | La autoridad: aprueba UKI (su PCR 11 en `enter-initrd`, calculado con `systemd-measure`, y un número de versión) y revoca versiones antiguas. Aprobaciones y revocaciones son genéricas, iguales para todos los dispositivos |
 | `n2/pruebas/` | El mismo núcleo en espacio de usuario (OpenSSL y socket a swtpm o `/dev/tpmrm0`) y `prueba_nucleo.sh` |
 | `signet/n2.py` y órdenes `n2-*` | Cliente de `/dev/signet`: `n2-arrancar`, `n2-dispositivo`, `n2-reproducir`, `n2-estado`, `n2-aprovisionar` |
 
@@ -146,20 +146,31 @@ El secreto S y la clave D siguen igual.
   hay PipeWire. Para escritorios habría que integrarlo en el driver o en el
   servidor de sonido.
 
-## Interfaz prevista del módulo
+## Interfaz del módulo
 
-`/dev/signet` (dispositivo misc):
+`/dev/signet` (dispositivo misc). Todo lo que pasa por aquí es público o va
+cifrado por el TPM; S y la clave de la canción nunca salen del kernel.
 
-- `ioctl ESTADO`: nivel efectivo (N2 o N3), si S está cargado e ID del
-  dispositivo.
-- `ioctl APROVISIONAR` y `ioctl CARGAR_SECRETO`: solo antes del cierre del PCR
-  de fase. Devuelven y reciben blobs cifrados por el TPM, nunca S.
-- `ioctl ABRIR`: cabecera binaria (reglas), licencia, blobs de D y la tarjeta
-  de destino. El módulo desenvuelve la clave por dentro y abre el PCM.
-- `write`: una trama cifrada por llamada. Se descifra con AES-256-GCM, se marca
-  y se escribe en la tarjeta.
-- `close`: vacía la cola, cierra el PCM y borra la clave
-  (`memzero_explicit`).
+- `ioctl ESTADO`: nivel efectivo (N2 o N3), si S está cargado y con qué
+  versión, si la fase está cerrada, si faltan medidas del arranque, el ID del
+  dispositivo de la canción abierta y el motivo de la última operación.
+- Fase de arranque, solo antes del cierre y como root:
+  - `ioctl ENTRAR` marca `enter-initrd` en el PCR 11 y comprueba que el
+    firmware haya medido el arranque.
+  - `ioctl APROVISIONAR` crea C, D, K y O y devuelve sus blobs.
+  - `ioctl CARGAR` desprecinta S con una aprobación local.
+  - `ioctl CERRAR` marca `leave-initrd`.
+- Actualizaciones, con S cargado y como root:
+  - `ioctl CONVERTIR` comprueba una aprobación de la autoridad y devuelve la
+    aprobación local.
+  - `ioctl REVOCAR` sube el contador NV, solo desde un arranque con versión
+    igual o posterior a la revocada.
+- Reproducir:
+  - `ioctl ABRIR` recibe las reglas, la licencia, los blobs de D y la tarjeta
+    de destino; desenvuelve la clave por dentro y abre el PCM.
+  - `write` recibe una trama cifrada por llamada, que se descifra con
+    AES-256-GCM, se marca y se escribe en la tarjeta.
+  - `close` vacía la cola, cierra el PCM y borra la clave.
 
 ## Resultados en la VM
 
