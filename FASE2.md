@@ -1,0 +1,344 @@
+# Fase 2 (nivel N2): diseño
+
+Estado: **funciona en la VM con Secure Boot, arrancando shim → UKI**.
+`signet.ko`, firmado con la MOK de la fundación, aprovisiona el dispositivo y
+reproduce un estreno N2 por la tarjeta HDA con la marca del dispositivo. **Una
+actualización (UKI nueva) no hace perder las compras**, gracias a
+`PolicyAuthorize`, y los ataques fallan. Demostración: `n2/demo_vm.sh` (véase
+`n2/vm/LEEME.md`). Lee antes `CONTEXTO.md` y `LEEME.md`.
+
+## Qué hay hecho
+
+| Archivo | Papel |
+|---|---|
+| `n2/modulo/signet_tpm.c` | Núcleo TPM portable: órdenes TPM 2.0 serializadas a mano y sesiones propias con sal ECDH y cifrado de parámetros AES-128-CFB |
+| `n2/modulo/signet_marca.c` | Marca de agua en aritmética entera, con la misma secuencia que `signet/marca.py` |
+| `n2/modulo/signet_mod.c` | El driver: `/dev/signet`, `ioctl`, AES-256-GCM por trama y salida directa a ALSA |
+| `n2/modulo/signet_plat_kernel.c` | SHA-256, HMAC y AES de `lib/crypto`, ECDH con kpp y `tpm_transmit_cmd` |
+| `n2/modulo/signet_uapi.h`, `signet_config.h` | Interfaz con el espacio de usuario; PCR y formato de reglas fijos |
+| `n2/modulo/generar_autoridad.py` | Genera `signet_autoridad.h`: la clave pública de la autoridad, compilada en el módulo |
+| `n2/arranque/signet_arranque.c` | Lo que hace el initramfs (C estático): `enter-initrd`, cargar S con la firma de `/.extra/tpm2-pcr-signature.json` (o aprovisionar) y cerrar la fase siempre |
+| `n2/firmar_estado.py` | La autoridad: calcula el PCR 11 tras unos sucesos y firma su política (formato de `systemd-measure`) |
+| `n2/pruebas/` | El mismo núcleo en espacio de usuario (OpenSSL y socket a swtpm o `/dev/tpmrm0`) y `prueba_nucleo.sh` |
+| `signet/n2.py` y órdenes `n2-*` | Cliente de `/dev/signet`: `n2-arrancar`, `n2-dispositivo`, `n2-reproducir`, `n2-estado`, `n2-aprovisionar` |
+
+Cambios en el formato (v0.2, también para N3): la licencia lleva como etiqueta
+OAEP el resumen de las reglas, y la marca usa la secuencia SHA-256 en modo
+contador. `demo.sh` (N3) sigue pasando entero.
+
+`n2/pruebas/prueba_nucleo.sh` comprueba contra swtpm, sin kernel:
+
+- el ID del dispositivo calculado en C coincide con el de Python;
+- la clave desenvuelta en un arranque con la UKI v1 es la del HSM;
+- **tras «actualizar» a la UKI v2, con el mismo O y la misma D, la clave sigue
+  saliendo**;
+- después de cerrar la fase, S no se desprecinta (`0x1c4`);
+- una UKI no aprobada con una firma antigua falla (`0x1c4`), y una firma del
+  atacante también (`0x2db`);
+- si la autoridad firmara el estado posterior al cierre, S volvería a abrirse:
+  por eso solo se firma `enter-initrd`;
+- con tpm2-tools, el atacante carga D pero sin S no la puede usar (`0x9a2`);
+- si se rebaja el nivel mínimo en las reglas, el TPM no abre la licencia
+  (`0x084`);
+- la marca hecha en C la detecta Python tras la grabación simulada (z ≈ 120
+  frente a ≈ 5).
+
+Lo que esta prueba **no** cubre, porque es código del kernel: ECDH con kpp,
+`tpm_transmit_cmd`, la salida ALSA, AES-GCM con la API crypto y el lockdown.
+Eso se prueba en la VM.
+
+## Objetivo
+
+Un módulo de kernel (`signet.ko`), el mismo en todas las máquinas, que
+descifra de forma distinta en cada una porque depende de un secreto que solo
+guarda su TPM, y que envía el audio descifrado directamente a la tarjeta de
+sonido. El audio en claro y la clave de la canción no deben llegar nunca al
+espacio de usuario.
+
+## Requisitos apuntados (no negociables)
+
+1. **Órdenes al TPM cifradas.** Usar sesiones HMAC con cifrado de parámetros
+   para que no se pueda espiar la clave en el bus del TPM. El kernel lo
+   soporta desde la 6.10 con `CONFIG_TCG_TPM2_HMAC`.
+   - **Decisión: el módulo usa sus propias sesiones**, no las del kernel. El
+     kernel de Ubuntu (7.3.0-11) trae `CONFIG_TCG_TPM2_HMAC` desactivado, y
+     además las sesiones del kernel no sirven para desprecintar con política
+     PCR. Las propias funcionan con cualquier kernel de distribución.
+   - Todas son sesiones con sal (ECDH P-256 contra la primaria) y cifrado de
+     parámetros. S viaja cifrado al crear D y el objeto sellado. Las
+     respuestas de Unseal y RSA_Decrypt, es decir, S y la clave de la canción,
+     viajan cifradas. D se autoriza con un HMAC sobre S, que nunca va en claro.
+   - Se comprueba el HMAC de cada respuesta. Limitación: no se verifica que
+     la primaria sea auténtica, así que un atacante **activo** en el bus
+     podría suplantarla. Contra el espionaje pasivo sí protege.
+2. **La clave de la canción no sale nunca del kernel.** El reproductor solo
+   envía el archivo cifrado (cabecera, licencia y tramas). El módulo devuelve
+   como mucho un estado («sonando», «rechazado» y el motivo). Ningún `ioctl`,
+   `read` ni archivo de `/dev`, `/proc` o `/sys` expone la clave ni el audio
+   en claro.
+
+## Problema encontrado: el espacio de usuario puede saltarse el módulo
+
+Con el diseño de la fase 1, la clave del dispositivo solo exige que los PCR
+coincidan. En un sistema N2 en buen estado los PCR **sí** coinciden, así que
+cualquier proceso con acceso a `/dev/tpmrm0` (root o el grupo `tss`) puede
+pedir al TPM que desenvuelva la licencia con `tpm2_rsadecrypt` y obtener la
+clave en claro sin pasar por el módulo. Que el módulo esté en el kernel no
+sirve de nada si el TPM obedece igual al espacio de usuario.
+
+Propuesta: **un secreto del módulo y un PCR que se «cierra» al arrancar**.
+
+- Al aprovisionar, el módulo genera dentro del kernel un secreto S y crea la
+  clave del dispositivo D con `authValue = S`. Sin S, D no se puede usar
+  aunque los PCR coincidan.
+- S se guarda sellado en el TPM con política PCR: 7 (Secure Boot), 14 (lista
+  MOK de shim), 8 y 9 (línea de órdenes, kernel e initramfs medidos por GRUB)
+  y un PCR de «fase» (por ejemplo, el 15) con su valor inicial.
+- En cada arranque, el módulo desprecinta S muy pronto (desde el initramfs) y
+  enseguida extiende el PCR de fase. A partir de ahí S ya no se puede volver
+  a desprecintar hasta reiniciar, y solo existe en la memoria del kernel.
+- El PCR de fase no puede ser el 23 que usa la demo: el 16 y el 23 se pueden
+  reiniciar desde el espacio de usuario (locality 0). Tiene que ser uno del
+  0 al 15 que no use otra cosa.
+- Lo que corre antes del cierre (kernel e initramfs) tiene que estar medido;
+  por eso entran los PCR 8 y 9. Cada actualización del kernel invalidaría S:
+  es la misma limitación de «PCR exactos sin `PolicyAuthorize`» de la fase 1.
+
+**Actualizado:** los PCR 8, 9 y 15 se sustituyeron por una UKI medida en el
+PCR 11 y `PolicyAuthorize` (véase «Arranque con UKI y `PolicyAuthorize`»).
+El secreto S y la clave D siguen igual.
+
+## Otros hallazgos que corrigen el diseño de CONTEXTO.md
+
+- **Lockdown en modo `confidentiality`, no `integrity`.** Ubuntu con Secure
+  Boot activa `integrity` (es lo que tiene ahora la máquina de desarrollo).
+  En ese modo root aún puede leer memoria del kernel con
+  `bpf_probe_read_kernel` o kprobes y sacar la clave. El módulo debe
+  comprobar `security_locked_down(LOCKDOWN_BPF_READ_KERNEL)` y, si no hay
+  `confidentiality`, declararse N3 y rechazar los lanzamientos que exigen N2.
+- **Registrar una MOK cambia el PCR 14, no el 7.** shim mide la lista MOK en
+  el PCR 14; el PCR 7 solo cambia si una MOK verifica algo del arranque. Para
+  que «registrar una MOK y firmar un módulo modificado» no sirva, hay que
+  sellar también al PCR 14.
+- **Las reglas deben ir ligadas a la licencia.** Hoy un reproductor
+  modificado podría cambiar `nivel_minimo` en la cabecera. Propuesta: usar como
+  etiqueta OAEP de la licencia un resumen de las reglas. El TPM solo
+  desenvuelve la clave si las reglas que pasa el módulo son las que puso la
+  tienda (la etiqueta debe acabar en byte cero y caber en 34 bytes).
+- **La marca de agua se hace en el kernel**, con aritmética entera, y el ID se
+  calcula a partir de la clave pública que el TPM ha cargado de verdad. Así el
+  reproductor no puede poner el ID de otro. La secuencia pseudoaleatoria pasa
+  a generarse con SHA-256 en modo contador, que se puede reproducir igual en C
+  y en Python. N3 usará la misma.
+- **Salidas permitidas:** lista blanca por `card->driver` (por ejemplo
+  `HDA-Intel` y `USB-Audio`; nunca `Loopback`). El módulo comprueba que el
+  nodo de `/dev/snd` es de verdad un PCM de reproducción de ALSA
+  (`snd_lookup_minor_data`).
+
+## Problemas abiertos
+
+- **Bluetooth:** en Linux el audio Bluetooth se codifica en espacio de usuario
+  (PipeWire y BlueZ), así que con N2 no se puede enviar sin audio en claro
+  fuera del kernel. Choca con la decisión de permitir Bluetooth: quedaría
+  solo para N1 (auriculares con chip seguro) o para lanzamientos N3.
+- **PipeWire ocupa la tarjeta:** en un escritorio el servidor de sonido tiene
+  el dispositivo abierto y el módulo no puede abrirlo a la vez. En la VM no
+  hay PipeWire. Para escritorios habría que integrarlo en el driver o en el
+  servidor de sonido.
+
+## Interfaz prevista del módulo
+
+`/dev/signet` (dispositivo misc):
+
+- `ioctl ESTADO`: nivel efectivo (N2 o N3), si S está cargado e ID del
+  dispositivo.
+- `ioctl APROVISIONAR` y `ioctl CARGAR_SECRETO`: solo antes del cierre del PCR
+  de fase. Devuelven y reciben blobs cifrados por el TPM, nunca S.
+- `ioctl ABRIR`: cabecera binaria (reglas), licencia, blobs de D y la tarjeta
+  de destino. El módulo desenvuelve la clave por dentro y abre el PCM.
+- `write`: una trama cifrada por llamada. Se descifra con AES-256-GCM, se marca
+  y se escribe en la tarjeta.
+- `close`: vacía la cola, cierra el PCM y borra la clave
+  (`memzero_explicit`).
+
+## Resultados en la VM
+
+Comprobado en la VM (Secure Boot, lockdown `confidentiality`, swtpm, HDA de
+QEMU):
+
+- `signet.ko` no carga hasta que la MOK de la fundación está registrada
+  («Key was rejected by service»).
+- Dentro del kernel funcionan ECDH con kpp, `tpm_transmit_cmd`, las sesiones
+  cifradas, AES-GCM y la salida ALSA.
+- El estreno N2 suena. Lo que llega a los «altavoces» coincide muestra a
+  muestra con el original más la marca: z ≈ 318, y ≈ 121 tras la grabación
+  analógica simulada, frente a ≈ 4 en el original.
+- Ataques desde dentro que fallan:
+  - `tpm2_unseal` de S tras el cierre;
+  - `tpm2_rsadecrypt` con D sin S;
+  - leer `/proc/kcore` y `/dev/mem`;
+  - una trama modificada (AES-GCM);
+  - rebajar el nivel en las reglas (etiqueta OAEP);
+  - salida por `snd-aloop`;
+  - un `signet.ko` modificado. Al recargar el original, S ya no se recupera
+    en ese arranque.
+
+## Arranque con UKI y `PolicyAuthorize` (implementado)
+
+Diseño:
+
+- **Arranque:** shim carga una **UKI** (`ukify`: kernel, initramfs y línea de
+  órdenes con `lockdown=confidentiality`), firmada para Secure Boot por la
+  fundación (MOK). No hay GRUB.
+- **Medidas:** `systemd-stub` mide la UKI en el PCR 11. `signet-arranque`
+  marca `enter-initrd` al empezar el initramfs y `leave-initrd` al cerrar, con
+  las mismas cadenas que `systemd-pcrphase`.
+- **Dos claves con dos papeles:** la **fundación** firma para Secure Boot
+  (`signet.ko` y la UKI). La **autoridad** (la distribución) aprueba UKI y
+  revoca versiones antiguas. Su clave pública va compilada en el módulo.
+- **Aprobaciones genéricas, iguales para todos los dispositivos:** «la UKI que
+  deja este PCR 11 en `enter-initrd` está aprobada, versión r» y «revocado
+  todo lo anterior a la versión F» (`n2/firmar_estado.py`; el PCR 11 se
+  calcula con `systemd-measure`).
+- **El dispositivo las convierte en locales.** Cada dispositivo tiene un
+  contador NV de revocación C y una clave de firma K, ambos con authValue S.
+  El módulo comprueba la firma de la autoridad con el TPM y firma con K la
+  política «PCR 11 = p **y** C ≤ base + r». La base es el valor de C al
+  aprovisionar, sellada junto a S.
+- **Política de O:** `PolicyAuthorize(K)` más `PolicyPCR(7, 14)` con su valor
+  fijo. Al arrancar, el módulo presenta una aprobación local: `PolicyPCR(11)`
+  y `PolicyNV(C ≤ umbral)`, `VerifySignature(K)`, `PolicyAuthorize`,
+  `PolicyPCR(7, 14)` y `Unseal`.
+- **Actualizar:** con el sistema arrancado (S en el kernel),
+  `SIGNET_IOC_CONVERTIR` convierte la aprobación de la UKI nueva antes de
+  reiniciar con ella.
+- **Revocar:** ya arrancado con la versión nueva, `SIGNET_IOC_REVOCAR` sube C
+  hasta base + F. Las aprobaciones locales anteriores dejan de valer
+  (`0x126`). El módulo solo revoca desde un arranque de versión ≥ F, para
+  que un arranque antiguo no pueda bloquear el nuevo.
+- **Por qué funciona aunque root borre el contador:** los contadores NV del
+  TPM son monótonos. Aunque se borren, el TPM los recrea con un valor ≥ que
+  cualquier contador anterior, así que no hay vuelta atrás (solo bloqueo,
+  que root ya puede provocar de otras formas). La base no puede ser común
+  porque cada TPM empieza en un valor distinto: por eso hace falta la
+  conversión local, como en `canonical/secboot`.
+
+Resultados de `n2/demo_vm.sh`, con firmware y TPM nuevos:
+
+| Paso | Resultado |
+|---|---|
+| Arranque de instalación (GRUB y kernel de Canonical) | Registra la MOK; `signet.ko` no carga antes |
+| UKI v1 | Aprovisiona, desprecinta S, suena con la marca (z ≈ 314, y ≈ 118 tras la grabación analógica simulada) |
+| **Actualización a la UKI v2** (otro initramfs y otro PCR 11) | Con la v1 el sistema convierte la aprobación de la v2. Al arrancar con la v2, **S se abre y la canción comprada suena, sin volver a aprovisionar**, y se aplica la revocación de la v1 |
+| **Volver a la UKI v1** (aprobada y firmada, pero revocada) | `0x126`: el contador NV supera el umbral de su aprobación local |
+| Ataques desde dentro | Fallan todos, como antes. Además, con la firma pública de la autoridad S no sale después del cierre (`0x1c4`) |
+| UKI con `lockdown=integrity`, firmada para Secure Boot pero con el PCR 11 firmado por otra clave | `0x2db`: la firma no es de la autoridad |
+| UKI sin firmar | shim no la arranca («Verification failed») |
+| Sin Secure Boot | `signet.ko` no carga |
+| MOK del propio dueño | El kernel acepta su `signet.ko` modificado, pero el PCR 14 cambia y S no sale (`0x99d`) |
+| Control con la UKI v2 | Sigue sonando; el PCR 11 es idéntico al del paso de actualización |
+
+Hallazgos:
+
+- **shim rechaza binarios firmados con un certificado con el EKU
+  1.3.6.1.4.1.2312.16.1.2 («solo módulos»)**, que es lo que protege a las MOK
+  de DKMS. La clave que firma la UKI debe llevar solo `codeSigning`.
+- **El huevo y la gallina de la MOK:** sin la MOK registrada, shim no arranca
+  nuestra UKI. El primer arranque es una «instalación» con el GRUB y el kernel
+  de Canonical (`consola.py --instalacion`).
+- **El ticket de `VerifySignature` tiene que venir de la jerarquía owner**
+  (`LoadExternal` en owner). Con la NULL no vale para `PolicyAuthorize`.
+- **La autoridad no debe firmar nunca fases posteriores al cierre.** Si lo
+  hiciera, S se abriría después (lo confirma `prueba_nucleo.sh`, paso 9). Si
+  la autoridad fuera la clave de PCR de la distribución, que puede firmar
+  varias fases, habría que usar otra.
+
+**El fallo intermitente, explicado.** Salió tres veces: con GRUB (`0x99d`),
+con la UKI v2 en su primer arranque (`0x1c4`) y en un aprovisionamiento. La
+última vez los PCR impresos lo aclararon:
+
+- en el arranque de aprovisionamiento, el PCR 14 estaba a cero, el PCR 7 era
+  distinto del habitual y el PCR 11 contenía **solo** `enter-initrd` y
+  `leave-initrd`;
+- es decir, ni el firmware, ni shim, ni `systemd-stub` habían medido nada: el
+  arranque medido había fallado (en la VM, una carrera entre QEMU y swtpm al
+  arrancar), aunque luego el driver de Linux sí encontraba el TPM;
+- si en un arranque así se aprovisiona, S queda sellado a un estado que no se
+  repite: en un equipo real **se perderían las compras**.
+
+Corrección, en el diseño y no solo en la VM:
+
+- al marcar `enter-initrd`, el módulo lee los PCR 7, 11 y 14. Si alguno está
+  a cero, el arranque no se ha medido: **se niega a aprovisionar**, y si no
+  puede cargar S lo dice;
+- `signet-arranque` cierra la fase y sale con el código 3;
+- en la VM, el initramfs apaga sin ejecutar la tarea y `consola.py` repite el
+  arranque.
+
+## Pendiente
+
+1. ~~Revocación de estados aprobados~~: hecho (contador NV, véase arriba).
+   Falta que las versiones revocadas tampoco arranquen (SBAT o dbx); hoy
+   arrancan, pero no abren S.
+2. **Usar las fases de systemd** cuando el initramfs ya las extienda (Ubuntu,
+   Fedora…), en lugar de extender `enter-initrd` una segunda vez.
+3. **Autoaprobación al estilo de secboot**, sin firma de la distribución. Con
+   UKI genéricas firmadas por la distribución, el módulo podría aprobar él
+   mismo cada UKI nueva: comprobar su firma de Secure Boot, calcular su
+   PCR 11 y firmarla con K. Ya existen K y el contador.
+4. Subir el lockdown a `confidentiality` desde `signet-arranque` (se puede
+   escribir en `/sys/kernel/security/lockdown`; solo sube), en lugar de
+   exigirlo en la línea de órdenes.
+5. Cambios del PCR 7 (actualizaciones de `dbx`): volver a sellar solo O, con
+   la misma S, con el PCR 7 previsto a partir de las variables EFI firmadas.
+6. Verificar la autenticidad de la clave primaria (EK o nombre conocido) para
+   resistir a un atacante activo en el bus.
+7. Comprobar el generador de números aleatorios de OP-TEE en QEMU: dos
+   aprovisionamientos de N1 desde cero dieron el mismo ID de dispositivo y un
+   tercero, otro. En hardware real hace falta un generador de verdad.
+8. FLAC con cifrado selectivo; llave personal y emparejamiento.
+
+## Comparación con Ubuntu (secboot) y Windows (BitLocker)
+
+| | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |
+|---|---|---|---|
+| Qué se arranca | UKI firmada | `kernel.efi` firmado por Canonical (kernel + initramfs genérico) | Gestor de arranque y kernel de Microsoft |
+| PCR | 11 (firmado), 7 y 14 (fijos) | 4, 7 y uno de configuración del kernel (línea de órdenes, modelo, fase; probablemente el 12). Opcionales: 0 y 2 | 7 y 11 (y 4 desde 2024, contra la vuelta atrás) |
+| Actualizaciones | `PolicyAuthorize` con la firma de la autoridad | `PolicyAuthorize` con una clave del propio dispositivo; snapd vuelve a sellar | PCR 7 registra la autoridad firmante, no el hash |
+| Cierre de fase | PCR 11 += `leave-initrd` | Fase del initramfs en su PCR de configuración | PCR 11 sellado a 0; el gestor de arranque lo cambia al pasar el control |
+| Revocación | Contador NV (`PolicyNV`) con aprobaciones locales firmadas por K | Contador en NV (`PolicyNV`) | PCR 4 desde 2024 |
+
+En Windows, el equivalente del audio N2 es el *Protected Media Path* con
+drivers de audio de confianza. PlayReady SL3000 es el equivalente de N1
+(TEE), aunque la documentación encontrada trata del vídeo.
+
+## VM de pruebas (sin descargas)
+
+`mtools` no está instalado, pero no hace falta: la partición EFI puede ser un
+directorio del anfitrión servido como FAT por QEMU (`-drive
+file=fat:rw:DIR`). Registrar la MOK pasa por MokManager en la consola de la
+VM, que se puede manejar por el puerto serie.
+
+Todo está ya en la máquina de desarrollo:
+
+- QEMU con KVM y OVMF con Secure Boot (`OVMF_CODE_4M.secboot.fd` y
+  `OVMF_VARS_4M.ms.fd`).
+- swtpm como TPM de la VM.
+- shim firmado de `/usr/lib/shim`. La UKI se monta con `ukify` (paquetes
+  `systemd-boot-efi` y `systemd-ukify`). El GRUB firmado de
+  `/usr/lib/grub/x86_64-efi-signed` solo se usa en el arranque de instalación.
+- El mismo kernel 7.3.0-11 que el anfitrión, con sus módulos.
+- Un initramfs con busybox y la raíz del anfitrión compartida en solo lectura
+  por 9p, para tener Python, numpy, cryptography y tpm2-tools.
+- Audio con `-device intel-hda -device hda-duplex` y `-audiodev wav` para
+  grabar lo que llega a los «altavoces» y pasarle el detector de marca.
+- Una clave propia de «fundación» para firmar `signet.ko`, registrada como
+  MOK en la VM. No se usa la MOK del anfitrión.
+
+Ataques previstos:
+
+- desactivar Secure Boot;
+- registrar otra MOK y cargar un módulo modificado;
+- `snd-aloop` como salida;
+- `tpm2_rsadecrypt` desde el espacio de usuario;
+- lockdown en `integrity` con lectura por BPF.

@@ -1,0 +1,87 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+/*
+ * Interfaz de /dev/signet con el espacio de usuario.
+ *
+ * Por diseño, nada de lo que sale por aquí es secreto: los blobs van cifrados
+ * por el TPM y el módulo devuelve como mucho un estado. La clave de la canción
+ * y el audio en claro no salen nunca del kernel. signet/n2.py replica estas
+ * estructuras con ctypes.
+ */
+#ifndef SIGNET_UAPI_H
+#define SIGNET_UAPI_H
+
+#include <linux/ioctl.h>
+#include <linux/types.h>
+
+struct signet_blob {
+	__u64 ptr;	/* dirección en espacio de usuario */
+	__u32 len;	/* entrada: bytes; salida (aprovisionar): bytes escritos */
+	__u32 cap;	/* salida (aprovisionar): tamaño del búfer */
+};
+
+#define SIGNET_TAM_ID		24
+#define SIGNET_TAM_MOTIVO	160
+
+struct signet_estado {
+	__u32 nivel;		/* 0 = N3, 1 = N2 (lockdown confidentiality) */
+	__u32 secreto_cargado;
+	__u32 cerrado;		/* fase cerrada ("leave-initrd") en este arranque */
+	__u32 sonando;		/* este descriptor tiene una canción abierta */
+	__u32 version;		/* versión de la aprobación con la que se abrió S */
+	__u32 medidas_incompletas;	/* el firmware no midió el arranque (PCR 7, 11 o 14 a cero) */
+	char id[SIGNET_TAM_ID];	/* ID del dispositivo de la canción abierta */
+	char motivo[SIGNET_TAM_MOTIVO];	/* resultado de la última operación */
+};
+
+/* Salida: los blobs de D, K y O (cifrados por el TPM). */
+struct signet_aprovisionar {
+	struct signet_blob d_pub, d_priv, k_pub, k_priv, o_pub, o_priv;
+};
+
+/* Desprecinta S con una aprobación local ("SGL1", 300 bytes). */
+struct signet_cargar {
+	struct signet_blob k_pub, k_priv, o_pub, o_priv, local;
+};
+
+/*
+ * Comprueba una aprobación genérica de la autoridad ("SGA1", 296 bytes) y
+ * devuelve la aprobación local que la sustituye en este dispositivo. Necesita
+ * S cargado (sirve también después de cerrar la fase: así se aprueba una UKI
+ * nueva antes de reiniciar con ella).
+ */
+struct signet_convertir {
+	struct signet_blob k_pub, k_priv, aprobacion;
+	struct signet_blob local;	/* salida, 300 bytes */
+};
+
+/*
+ * Aplica una revocación de la autoridad ("SGV1", 264 bytes): sube el contador
+ * NV para que las aprobaciones de versiones anteriores dejen de valer. Solo
+ * desde un arranque con una versión igual o posterior a la revocada.
+ */
+struct signet_revocar {
+	struct signet_blob revocacion;
+};
+
+struct signet_abrir {
+	struct signet_blob d_pub, d_priv, licencia, reglas;
+	__u32 tarjeta;		/* /dev/snd/pcmC<tarjeta>D<dispositivo>p */
+	__u32 dispositivo;
+};
+
+#define SIGNET_IOC_ESTADO	_IOR('S', 1, struct signet_estado)
+#define SIGNET_IOC_APROVISIONAR	_IOWR('S', 2, struct signet_aprovisionar)
+#define SIGNET_IOC_CARGAR	_IOW('S', 3, struct signet_cargar)
+#define SIGNET_IOC_CERRAR	_IO('S', 4)
+#define SIGNET_IOC_ABRIR		_IOW('S', 5, struct signet_abrir)
+/* Marca el comienzo del initramfs: extiende el PCR 11 con "enter-initrd". */
+#define SIGNET_IOC_ENTRAR	_IO('S', 6)
+#define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
+#define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
+
+/*
+ * Tras SIGNET_IOC_ABRIR, cada write() es una trama tal como va en el archivo:
+ * nonce (12) || audio cifrado || etiqueta GCM (16), en orden.
+ */
+
+#endif

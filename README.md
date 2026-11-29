@@ -1,0 +1,164 @@
+# Signet
+
+**Music you actually own.** Signet is an open file format, and a research
+prototype, for buying music once and keeping it:
+
+- it plays on *your* devices, with no internet connection and no account;
+- the file can't simply be shared;
+- any copy that leaks carries a mark that traces it back to the device it
+  came from.
+
+A song is encrypted **once** at the source. Each purchase only adds a small
+licence: the song key, sealed to the buyer's device so that only that
+device's secure hardware (a TPM or a TEE) can open it. Every device runs the
+same open player, but each one has its own secret, its own "dialect". What
+comes out of the speakers carries an inaudible watermark that identifies the
+device.
+
+> Status: **research prototype.** Everything below runs in emulators (swtpm,
+> QEMU). Nothing here has been security-reviewed, and it is not meant to
+> protect real content yet.
+
+## Security levels
+
+| Level | Where the music is decrypted | Prototype | Demonstrated in |
+|---|---|---|---|
+| **N3** | A user-space player + the TPM | `signet/` (Python) | `demo.sh`, on a real TPM (Microsoft Pluton) and on swtpm |
+| **N2** | A Linux kernel module + the TPM, with Secure Boot, kernel lockdown and a signed boot image (UKI) | `n2/` | `n2/demo_vm.sh`, in a QEMU/OVMF VM with Secure Boot and swtpm |
+| **N1** | Inside a Trusted Execution Environment (Arm TrustZone + OP-TEE), with a secure audio output | `n1/` | `n1/demo_vm.sh`, in QEMU `virt` with TF-A and OP-TEE |
+
+N3 is only a demonstration. N2 is the most a regular PC can do without extra
+hardware. N1 targets phones, cars and embedded boards, which already ship a
+TEE. No level asks the listener to buy a chip.
+
+## How it works
+
+- **One encryption, many licences.** Audio frames are encrypted with AES-256-GCM
+  under a song key. A licence is that key wrapped with RSA-OAEP for one
+  device's public key. The release rules (minimum security level, Bluetooth,
+  resale…) are bound to the licence through the OAEP label: change the rules
+  and the licence no longer opens.
+- **Device keys never leave secure hardware.** On N2 the key lives in the TPM
+  and can only be used with a secret S that exists only in kernel memory. On N1
+  it lives in OP-TEE's secure storage.
+- **Nothing secret crosses into the operating system.** The player only passes
+  encrypted data to the kernel module (N2) or the trusted application (N1),
+  and gets back at most a status. Decryption, watermarking and audio output
+  happen inside.
+- **Forensic watermark.** A spread-spectrum mark derived from the device ID is
+  added to the output. It survives the simulated analogue re-recording used in
+  the demos (z ≈ 120, against ≈ 4 for unmarked audio).
+
+### N2 in more detail
+
+- **Closing the boot phase.** In the initramfs, before anything else runs, the
+  module unseals S and then extends PCR 11 (`leave-initrd`). After that, S can't
+  be unsealed again until the next reboot, not even by root using the TPM
+  directly.
+- **Updates without losing purchases.** S is sealed with `PolicyAuthorize`.
+  An *authority* (in practice, the distribution) approves each signed UKI: its
+  PCR 11 value and a version number. These approvals are generic, the same for
+  every device, and each device turns them into local approvals signed by its
+  own TPM key.
+- **Revocation.** A monotonic TPM NV counter is part of every local approval.
+  When the authority revokes old versions, the counter goes up and older
+  approvals stop working, so rolling back to an old, vulnerable boot image
+  doesn't unseal S. This is the approach `canonical/secboot` uses.
+- **Encrypted TPM sessions.** Every command that moves a secret uses a salted
+  session (ECDH P-256) with parameter encryption, so the bus can't be sniffed.
+  The implementation is our own, because distribution kernels don't enable
+  `CONFIG_TCG_TPM2_HMAC`.
+- **Platform checks.** The module requires `lockdown=confidentiality`.
+  Playback only goes to an allow-list of real sound cards (never
+  `snd-aloop`). Provisioning is refused when the firmware didn't measure the
+  boot.
+
+## What has been shown, and what hasn't
+
+Shown in the demos:
+
+- The song plays only on the device it was sold to.
+- These attacks fail:
+  - copying the file or the device key to another machine;
+  - a modified byte or audio frame;
+  - downgraded rules;
+  - a modified kernel module or trusted application;
+  - an unsigned boot image, or one the authority didn't approve;
+  - disabling Secure Boot;
+  - enrolling your own MOK;
+  - rolling back to a revoked boot image;
+  - deleting and recreating the revocation counter;
+  - reading kernel or secure-world memory;
+  - recording through a loopback sound card.
+- Purchases survive a boot-image update.
+
+Not shown:
+
+- **Real hardware.** Everything runs in emulators (swtpm, QEMU); emulated
+  secure storage uses a fixed hardware unique key.
+- **Physical attacks and active bus attacks.** The TPM primary key is not
+  authenticated, so an active attacker on the bus isn't covered.
+- **A real secure audio path for N1.** The secure UART stands in for an I2S
+  interface assigned to the secure world.
+- **Watermark robustness.** Not yet tested with real music, lossy compression
+  or resampling.
+- **Bluetooth for N2,** and coexistence with desktop sound servers.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `signet/` | The format, the N3 player, the store tools, the watermark and its detector (Python) |
+| `demo.sh` | N3 demo (TPM or swtpm) |
+| `n2/modulo/` | `signet.ko`: the N2 kernel module and its portable TPM core |
+| `n2/arranque/` | `signet-arranque`: what the initramfs runs |
+| `n2/firmar_estado.py` | The authority: approve UKIs, revoke old versions |
+| `n2/pruebas/` | The same TPM core in user space, tested against swtpm |
+| `n2/vm/` | Build and run the Secure Boot VM (shim → UKI) |
+| `n1/ta/`, `n1/cliente/` | The OP-TEE trusted application and its normal-world client |
+| `n1/vm/` | Build and run the TrustZone VM (TF-A, OP-TEE, U-Boot, Linux) |
+| `CONTEXTO.md`, `FASE2.md`, `LEEME.md`, `*/LEEME.md` | Design notes and build guides (Spanish) |
+
+## Running the demos
+
+All on Ubuntu 26.10 (x86-64).
+
+```bash
+sudo apt install tpm2-tools swtpm swtpm-tools python3-numpy python3-cryptography
+```
+
+```bash
+./demo.sh
+```
+
+```bash
+n2/pruebas/prueba_nucleo.sh
+```
+
+For the N2 VM (needs `qemu-system-x86`, `ovmf`, `shim-signed`, `systemd-boot-efi`
+and `systemd-ukify`), see `n2/vm/LEEME.md`:
+
+```bash
+n2/vm/construir.sh
+```
+
+```bash
+n2/demo_vm.sh
+```
+
+For the N1 VM (downloads TF-A, OP-TEE and a Linux kernel, about 300 MB), see
+`n1/LEEME.md`:
+
+```bash
+n1/vm/construir.sh
+```
+
+```bash
+n1/demo_vm.sh
+```
+
+## Licence
+
+Code: [GPL-2.0](LICENSE). The kernel module has to be GPL-2.0 because it uses
+GPL-only kernel symbols. The specification, documentation and website:
+[CC BY 4.0](LICENSE-docs).

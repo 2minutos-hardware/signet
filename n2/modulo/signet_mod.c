@@ -1,0 +1,946 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * signet.ko: reproductor .signet de nivel N2.
+ *
+ * El mismo módulo en todas las máquinas; descifra distinto en cada una porque
+ * la clave de la canción solo la desenvuelve el TPM de esa máquina, con un
+ * secreto S que solo conoce este módulo. Flujo:
+ *
+ *   arranque (initramfs):  ENTRAR (PCR 11 += "enter-initrd"), CARGAR
+ *                          (desprecinta S con una aprobación local: la UKI de
+ *                          este arranque, no revocada) o APROVISIONAR, y
+ *                          CERRAR (PCR 11 += "leave-initrd": S ya no se puede
+ *                          volver a desprecintar hasta reiniciar).
+ *   actualizar:            CONVERTIR (la aprobación de la autoridad para una
+ *                          UKI nueva pasa a local) y, ya arrancado con ella,
+ *                          REVOCAR (las versiones anteriores dejan de valer).
+ *   reproducir:            ABRIR (desenvuelve la clave dentro del kernel y
+ *                          abre la tarjeta de sonido) y una trama por write().
+ *
+ * Ni la clave ni el audio en claro vuelven nunca al espacio de usuario: el
+ * audio se descifra, se marca con el ID del dispositivo y va directo a ALSA.
+ * Véase FASE2.md.
+ */
+#include <linux/cred.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/scatterlist.h>
+#include <linux/security.h>
+#include <linux/slab.h>
+#include <linux/tpm.h>
+#include <linux/uaccess.h>
+#include <linux/unaligned.h>
+#include <crypto/aead.h>
+#include <sound/core.h>
+#include <sound/minors.h>
+#include <sound/pcm.h>
+#include <sound/pcm_params.h>
+
+#include "signet_autoridad.h"
+#include "signet_config.h"
+#include "signet_marca.h"
+#include "signet_tpm.h"
+#include "signet_uapi.h"
+
+#define TAM_NONCE_GCM	12
+#define TAM_ETIQ_GCM	16
+#define MAX_LICENCIA	512
+
+/* Salidas de audio permitidas (card->driver). Nunca "Loopback" (snd-aloop). */
+static const char *const salidas_permitidas[] = {
+	"HDA-Intel",
+	"USB-Audio",
+	NULL,
+};
+
+/* -- Estado global: el secreto S y la fase de arranque ---------------------- */
+static DEFINE_MUTEX(global);
+static u8 secreto[SL_TAM_SECRETO];
+static u64 base;		/* valor del contador NV al aprovisionar */
+static u32 version_actual;	/* versión de la aprobación con la que se abrió S */
+static bool secreto_cargado;
+static bool cerrado;
+/*
+ * Si el firmware no ha podido medir el arranque (PCR 7, 14 o el 11 antes de
+ * enter-initrd a cero), los PCR de este arranque no se repetirán: aprovisionar
+ * ahora dejaría S sellado a un estado imposible y se perderían las compras.
+ */
+static bool medidas_incompletas;
+
+struct signet_fd {
+	struct mutex m;
+	char motivo[SIGNET_TAM_MOTIVO];
+	char id[17];
+	bool abierto;
+	struct crypto_aead *aead;
+	struct file *pcm;
+	struct snd_pcm_substream *ss;
+	u32 canales, frecuencia, mpt, ntramas, siguiente;
+	u8 iv[TAM_NONCE_GCM];
+	u8 *buf;		/* aad (4) || trama || etiqueta */
+	size_t tambuf;
+	struct sl_marca marca;
+};
+
+#define motivo(f, ...) snprintf((f)->motivo, sizeof((f)->motivo), __VA_ARGS__)
+
+/*
+ * N2 exige lockdown en modo confidentiality: en integrity, root aún puede
+ * leer memoria del kernel (BPF, kprobes) y sacar la clave.
+ */
+static u32 nivel_efectivo(void)
+{
+	return security_locked_down(LOCKDOWN_BPF_READ_KERNEL) ?
+		SIGNET_NIVEL_N2 : SIGNET_NIVEL_N3;
+}
+
+/* -- TPM ---------------------------------------------------------------------- */
+static struct sl_tpm *tpm_abrir(struct tpm_chip **chip)
+{
+	struct sl_tpm *t;
+
+	*chip = tpm_default_chip();
+	if (!*chip)
+		return ERR_PTR(-ENODEV);
+	if (tpm_try_get_ops(*chip)) {
+		put_device(&(*chip)->dev);
+		return ERR_PTR(-ENODEV);
+	}
+	t = kzalloc(sizeof(*t), GFP_KERNEL);
+	if (!t) {
+		tpm_put_ops(*chip);
+		put_device(&(*chip)->dev);
+		return ERR_PTR(-ENOMEM);
+	}
+	t->transporte = *chip;
+	return t;
+}
+
+static void tpm_cerrar(struct sl_tpm *t, struct tpm_chip *chip)
+{
+	tpm_put_ops(chip);
+	put_device(&chip->dev);
+	kfree_sensitive(t);
+}
+
+static const char *explicar_tpm(int rc)
+{
+	if (rc < 0)
+		return "error de comunicación con el TPM";
+	switch (rc & 0xfff) {
+	case 0x126:
+		return "esa aprobación está revocada: hay una versión posterior";
+	case 0x1c4:
+		return "este arranque no es el de esa aprobación (otra UKI, o la fase ya está cerrada)";
+	case 0x2db:
+		return "la firma no es válida (ni de la autoridad ni de este dispositivo)";
+	case 0x99d:
+		return "Secure Boot o la lista MOK han cambiado desde el aprovisionamiento";
+	case 0x98e:
+	case 0x9a2:
+		return "el TPM no autoriza la clave del dispositivo (no corresponde a este secreto)";
+	}
+	if ((rc & 0x0bf) == 0x084)
+		return "la licencia no es para este dispositivo o sus reglas han sido modificadas";
+	return "el TPM rechaza la operación";
+}
+
+/* -- Copias desde y hacia el espacio de usuario ------------------------------ */
+static int blob_de_usuario(const struct signet_blob *b, struct sl_blob *s)
+{
+	if (b->len < 2 || b->len > SL_MAX_BLOB)
+		return -EINVAL;
+	if (copy_from_user(s->datos, u64_to_user_ptr(b->ptr), b->len))
+		return -EFAULT;
+	s->n = (u16)b->len;
+	return 0;
+}
+
+static int blob_a_usuario(struct signet_blob *b, const struct sl_blob *s)
+{
+	if (b->cap < s->n)
+		return -ENOSPC;
+	if (copy_to_user(u64_to_user_ptr(b->ptr), s->datos, s->n))
+		return -EFAULT;
+	b->len = s->n;
+	return 0;
+}
+
+/* -- Arranque: aprovisionar, cargar, cerrar; convertir y revocar ------------ */
+static long op_aprovisionar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_aprovisionar a;
+	struct sl_blob *b;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fijos;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	b = kcalloc(6, sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+	mutex_lock(&global);
+	if (cerrado) {
+		motivo(f, "la fase de arranque ya está cerrada: hay que reiniciar");
+		rc = -EPERM;
+		goto fin;
+	}
+	if (medidas_incompletas) {
+		motivo(f, "no se aprovisiona: las medidas de este arranque están incompletas y no "
+		       "se repetirían; hay que reiniciar");
+		rc = -EAGAIN;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	signet_pcrs_fijos(&fijos);
+	rc = sl_aprovisionar(t, &fijos, secreto, &base, &b[0], &b[1], &b[2], &b[3],
+			     &b[4], &b[5]);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "aprovisionar: %s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EIO;
+		goto fin;
+	}
+	secreto_cargado = true;
+	version_actual = 0;
+	rc = blob_a_usuario(&a.d_pub, &b[0]) ?: blob_a_usuario(&a.d_priv, &b[1]) ?:
+	     blob_a_usuario(&a.k_pub, &b[2]) ?: blob_a_usuario(&a.k_priv, &b[3]) ?:
+	     blob_a_usuario(&a.o_pub, &b[4]) ?: blob_a_usuario(&a.o_priv, &b[5]);
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "dispositivo aprovisionado; falta cerrar la fase");
+fin:
+	mutex_unlock(&global);
+	kfree(b);
+	return rc;
+}
+
+static int bytes_de_usuario(const struct signet_blob *b, u8 *dst, size_t n)
+{
+	if (b->len != n)
+		return -EINVAL;
+	return copy_from_user(dst, u64_to_user_ptr(b->ptr), n) ? -EFAULT : 0;
+}
+
+static long op_cargar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_cargar a;
+	struct sl_aprobacion_local al;
+	u8 buf[SL_TAM_LOCAL];
+	struct sl_blob *b;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fase, fijos;
+	u64 base_leida;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	if (bytes_de_usuario(&a.local, buf, sizeof(buf)) ||
+	    sl_leer_local(buf, sizeof(buf), &al)) {
+		motivo(f, "la aprobación local no es válida");
+		return -EINVAL;
+	}
+	b = kcalloc(4, sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+	rc = blob_de_usuario(&a.k_pub, &b[0]) ?: blob_de_usuario(&a.k_priv, &b[1]) ?:
+	     blob_de_usuario(&a.o_pub, &b[2]) ?: blob_de_usuario(&a.o_priv, &b[3]);
+	if (rc)
+		goto libre;
+	mutex_lock(&global);
+	if (cerrado) {
+		motivo(f, "la fase de arranque ya está cerrada: hay que reiniciar");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	signet_pcrs_fase(&fase);
+	signet_pcrs_fijos(&fijos);
+	rc = sl_desprecintar(t, &fase, &fijos, &al, &b[0], &b[1], &b[2], &b[3],
+			     secreto, &base_leida);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "cargar el secreto: %s (0x%lx)%s", explicar_tpm(rc), rc,
+		       medidas_incompletas ? "; además, este arranque no tiene medidas completas: reinicia" : "");
+		rc = -EACCES;
+		goto fin;
+	}
+	base = base_leida;
+	version_actual = (u32)(al.umbral - base);
+	secreto_cargado = true;
+	motivo(f, "secreto cargado con la aprobación de la versión %u; falta cerrar la fase",
+	       version_actual);
+fin:
+	mutex_unlock(&global);
+libre:
+	kfree(b);
+	return rc;
+}
+
+static long op_convertir(struct signet_fd *f, void __user *arg)
+{
+	struct signet_convertir a;
+	struct sl_aprobacion ap;
+	struct sl_aprobacion_local al;
+	u8 buf[SL_TAM_LOCAL];
+	struct sl_blob *b;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fase;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	BUILD_BUG_ON(SL_TAM_APROBACION > SL_TAM_LOCAL);
+	if (a.aprobacion.len != SL_TAM_APROBACION ||
+	    copy_from_user(buf, u64_to_user_ptr(a.aprobacion.ptr), SL_TAM_APROBACION) ||
+	    sl_leer_aprobacion(buf, SL_TAM_APROBACION, &ap) || a.local.cap < SL_TAM_LOCAL) {
+		motivo(f, "la aprobación no es válida");
+		return -EINVAL;
+	}
+	b = kcalloc(2, sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+	rc = blob_de_usuario(&a.k_pub, &b[0]) ?: blob_de_usuario(&a.k_priv, &b[1]);
+	if (rc)
+		goto libre;
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado: no se puede aprobar nada");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	signet_pcrs_fase(&fase);
+	rc = sl_convertir(t, &signet_autoridad, &fase, secreto, base, &ap, &b[0], &b[1], &al);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "aprobación rechazada: %s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EACCES;
+		goto fin;
+	}
+	sl_escribir_local(&al, buf);
+	a.local.len = SL_TAM_LOCAL;
+	if (copy_to_user(u64_to_user_ptr(a.local.ptr), buf, SL_TAM_LOCAL) ||
+	    copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	else
+		motivo(f, "aprobación de la versión %u convertida en local", ap.version);
+fin:
+	mutex_unlock(&global);
+libre:
+	kfree(b);
+	return rc;
+}
+
+static long op_revocar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_revocar a;
+	struct sl_revocacion rv;
+	u8 buf[SL_TAM_REVOCACION];
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	u64 c;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	if (bytes_de_usuario(&a.revocacion, buf, sizeof(buf)) ||
+	    sl_leer_revocacion(buf, sizeof(buf), &rv)) {
+		motivo(f, "la revocación no es válida");
+		return -EINVAL;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado: no se puede revocar");
+		rc = -EPERM;
+		goto fin;
+	}
+	/* Desde un arranque antiguo no se revoca: bloquearía la versión nueva. */
+	if (version_actual < rv.hasta) {
+		motivo(f, "solo se revoca desde un arranque con la versión %u o posterior "
+		       "(este es de la %u)", rv.hasta, version_actual);
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_revocar(t, &signet_autoridad, secreto, base, &rv, &c);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "revocación rechazada: %s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EACCES;
+		goto fin;
+	}
+	motivo(f, "revocadas las versiones anteriores a la %u", rv.hasta);
+fin:
+	mutex_unlock(&global);
+	return rc;
+}
+
+/* Comienzo del initramfs, como systemd-pcrphase: PCR 11 += "enter-initrd". */
+static long op_entrar(struct signet_fd *f)
+{
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	long rc;
+
+	mutex_lock(&global);
+	if (cerrado) {
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	{
+		static const u8 cero[32];
+		u8 v[32];
+		unsigned int pcrs[] = { SIGNET_PCR_FASE, 7, 14 };
+		int i;
+
+		medidas_incompletas = false;
+		for (i = 0; i < 3; i++)
+			if (sl_leer_pcr(t, pcrs[i], v) || !memcmp(v, cero, 32))
+				medidas_incompletas = true;
+	}
+	rc = sl_extender(t, SIGNET_PCR_FASE, SIGNET_FASE_ENTRAR);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "no se ha podido extender el PCR %d (0x%lx)", SIGNET_PCR_FASE, rc);
+		rc = -EIO;
+	} else if (medidas_incompletas) {
+		motivo(f, "las medidas del arranque están incompletas: el firmware no ha medido el "
+		       "arranque en el TPM (PCR 7, 11 o 14 a cero)");
+	} else {
+		motivo(f, "fase \"%s\" (PCR %d)", SIGNET_FASE_ENTRAR, SIGNET_PCR_FASE);
+	}
+fin:
+	mutex_unlock(&global);
+	return rc;
+}
+
+static long op_cerrar(struct signet_fd *f)
+{
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	long rc;
+
+	mutex_lock(&global);
+	if (cerrado) {
+		rc = 0;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_extender(t, SIGNET_PCR_FASE, SIGNET_FASE_SALIR);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "no se ha podido extender el PCR %d (0x%lx)",
+		       SIGNET_PCR_FASE, rc);
+		rc = -EIO;
+		goto fin;
+	}
+	cerrado = true;
+	motivo(f, "fase cerrada (PCR %d += \"%s\")%s", SIGNET_PCR_FASE, SIGNET_FASE_SALIR,
+	       secreto_cargado ? "" : "; sin secreto: no se podrá reproducir hasta reiniciar");
+fin:
+	mutex_unlock(&global);
+	return rc;
+}
+
+/* -- Salida de audio ------------------------------------------------------- */
+static void fijar_intervalo(struct snd_pcm_hw_params *hw, snd_pcm_hw_param_t v,
+			    unsigned int x)
+{
+	struct snd_interval *i = hw_param_interval(hw, v);
+
+	i->min = x;
+	i->max = x;
+	i->openmin = 0;
+	i->openmax = 0;
+	i->integer = 1;
+	i->empty = 0;
+}
+
+static int abrir_pcm(struct signet_fd *f, u32 tarjeta, u32 disp)
+{
+	struct snd_pcm_hw_params *hw = NULL;
+	struct snd_pcm_substream *ss;
+	struct snd_pcm_file *pf;
+	struct snd_pcm *pcm;
+	struct file *filp;
+	struct inode *ino;
+	char ruta[48];
+	const char *driver;
+	int i, rc;
+
+	snprintf(ruta, sizeof(ruta), "/dev/snd/pcmC%uD%up", tarjeta, disp);
+	filp = filp_open(ruta, O_WRONLY | O_NONBLOCK, 0);
+	if (IS_ERR(filp)) {
+		motivo(f, "no se puede abrir %s (%ld; ¿la usa otro programa?)",
+		       ruta, PTR_ERR(filp));
+		return PTR_ERR(filp);
+	}
+	/* Que sea de verdad un PCM de reproducción de ALSA, no un nodo falso. */
+	ino = file_inode(filp);
+	pcm = S_ISCHR(ino->i_mode) && imajor(ino) == CONFIG_SND_MAJOR ?
+	      snd_lookup_minor_data(iminor(ino), SNDRV_DEVICE_TYPE_PCM_PLAYBACK) :
+	      NULL;
+	if (!pcm) {
+		motivo(f, "%s no es una salida de audio de ALSA", ruta);
+		rc = -ENODEV;
+		goto mal;
+	}
+	snd_card_unref(pcm->card);
+	pf = filp->private_data;
+	ss = pf ? pf->substream : NULL;
+	if (!ss || ss->pcm != pcm) {
+		motivo(f, "%s no es una salida de audio de ALSA", ruta);
+		rc = -ENODEV;
+		goto mal;
+	}
+	driver = pcm->card->driver;
+	for (i = 0; salidas_permitidas[i]; i++)
+		if (!strcmp(driver, salidas_permitidas[i]))
+			break;
+	if (!salidas_permitidas[i]) {
+		motivo(f, "salida no permitida: la tarjeta %u es «%s»", tarjeta, driver);
+		rc = -EPERM;
+		goto mal;
+	}
+	ss->f_flags &= ~O_NONBLOCK;	/* las escrituras sí esperan */
+
+	hw = kzalloc(sizeof(*hw), GFP_KERNEL);
+	if (!hw) {
+		rc = -ENOMEM;
+		goto mal;
+	}
+	_snd_pcm_hw_params_any(hw);
+	snd_mask_none(hw_param_mask(hw, SNDRV_PCM_HW_PARAM_ACCESS));
+	snd_mask_set(hw_param_mask(hw, SNDRV_PCM_HW_PARAM_ACCESS),
+		     (__force unsigned int)SNDRV_PCM_ACCESS_RW_INTERLEAVED);
+	snd_mask_none(hw_param_mask(hw, SNDRV_PCM_HW_PARAM_FORMAT));
+	snd_mask_set_format(hw_param_mask(hw, SNDRV_PCM_HW_PARAM_FORMAT),
+			    SNDRV_PCM_FORMAT_S16_LE);
+	fijar_intervalo(hw, SNDRV_PCM_HW_PARAM_CHANNELS, f->canales);
+	fijar_intervalo(hw, SNDRV_PCM_HW_PARAM_RATE, f->frecuencia);
+	rc = snd_pcm_kernel_ioctl(ss, SNDRV_PCM_IOCTL_HW_PARAMS, hw);
+	if (rc) {
+		motivo(f, "la tarjeta «%s» no acepta %u Hz, %u canales, 16 bits (%d)",
+		       driver, f->frecuencia, f->canales, rc);
+		goto mal;
+	}
+	rc = snd_pcm_kernel_ioctl(ss, SNDRV_PCM_IOCTL_PREPARE, NULL);
+	if (rc) {
+		motivo(f, "la tarjeta «%s» no se puede preparar (%d)", driver, rc);
+		goto mal;
+	}
+	kfree(hw);
+	f->pcm = filp;
+	f->ss = ss;
+	return 0;
+mal:
+	kfree(hw);
+	filp_close(filp, NULL);
+	return rc;
+}
+
+static int a_la_tarjeta(struct signet_fd *f, const s16 *pcm, size_t tramas)
+{
+	int reintentos = 0;
+
+	while (tramas) {
+		snd_pcm_sframes_t r = snd_pcm_kernel_write(f->ss, pcm, tramas);
+
+		if (r == -EPIPE && reintentos++ < 3) {	/* vacío: se rearma */
+			snd_pcm_kernel_ioctl(f->ss, SNDRV_PCM_IOCTL_PREPARE, NULL);
+			continue;
+		}
+		if (r < 0)
+			return (int)r;
+		pcm += r * f->canales;
+		tramas -= (size_t)r;
+	}
+	return 0;
+}
+
+/* -- Reproducir ---------------------------------------------------------------- */
+static void liberar_cancion(struct signet_fd *f)
+{
+	if (f->pcm) {
+		snd_pcm_kernel_ioctl(f->ss, SNDRV_PCM_IOCTL_DRAIN, NULL);
+		filp_close(f->pcm, NULL);
+		f->pcm = NULL;
+		f->ss = NULL;
+	}
+	if (f->aead) {
+		crypto_free_aead(f->aead);	/* borra la clave expandida */
+		f->aead = NULL;
+	}
+	kfree_sensitive(f->buf);
+	f->buf = NULL;
+	f->abierto = false;
+}
+
+static int leer_reglas(struct signet_fd *f, const u8 *r, u32 *nivel_minimo)
+{
+	if (memcmp(r, SIGNET_REGLAS_MAGIA, 4) || r[4] != 1)
+		return -EINVAL;
+	*nivel_minimo = r[5];
+	f->canales = r[7];
+	f->frecuencia = get_unaligned_be32(r + 8);
+	f->mpt = get_unaligned_be32(r + 12);
+	f->ntramas = get_unaligned_be32(r + 16);
+	if (*nivel_minimo > SIGNET_NIVEL_N1 || f->canales < 1 || f->canales > 8 ||
+	    f->frecuencia < 8000 || f->frecuencia > 192000 ||
+	    f->mpt < 1 || f->mpt > 48000 || f->ntramas < 1)
+		return -EINVAL;
+	return 0;
+}
+
+static long op_abrir(struct signet_fd *f, void __user *arg)
+{
+	static const char *const nombres[] = { "N3", "N2", "N1" };
+	struct signet_abrir a;
+	struct sl_blob *d = NULL;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	u8 *lic = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
+	u8 s[SL_TAM_SECRETO], clave[64];
+	size_t nclave = 0;
+	u32 nivel_min, nivel;
+	long rc;
+
+	if (f->abierto)
+		return -EBUSY;
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+
+	mutex_lock(&global);
+	if (!secreto_cargado || !cerrado) {
+		mutex_unlock(&global);
+		motivo(f, "el módulo no está listo: hay que cargar el secreto y cerrar la fase al arrancar");
+		return -EPERM;
+	}
+	memcpy(s, secreto, sizeof(s));
+	mutex_unlock(&global);
+
+	d = kcalloc(2, sizeof(*d), GFP_KERNEL);
+	lic = kmalloc(MAX_LICENCIA, GFP_KERNEL);
+	if (!d || !lic) {
+		rc = -ENOMEM;
+		goto fin;
+	}
+	rc = blob_de_usuario(&a.d_pub, &d[0]) ?: blob_de_usuario(&a.d_priv, &d[1]);
+	if (!rc && (a.licencia.len < 1 || a.licencia.len > MAX_LICENCIA ||
+		    a.reglas.len != SIGNET_TAM_REGLAS))
+		rc = -EINVAL;
+	if (!rc && (copy_from_user(lic, u64_to_user_ptr(a.licencia.ptr), a.licencia.len) ||
+		    copy_from_user(reglas, u64_to_user_ptr(a.reglas.ptr), sizeof(reglas))))
+		rc = -EFAULT;
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto fin;
+	}
+	if (leer_reglas(f, reglas, &nivel_min)) {
+		motivo(f, "reglas no válidas");
+		rc = -EINVAL;
+		goto fin;
+	}
+	nivel = nivel_efectivo();
+	if (nivel_min > nivel) {
+		motivo(f, "este lanzamiento exige nivel %s y este sistema es %s%s",
+		       nombres[nivel_min], nombres[nivel],
+		       nivel == SIGNET_NIVEL_N3 ? " (falta lockdown=confidentiality)" : "");
+		rc = -EACCES;
+		goto fin;
+	}
+	if (sl_id_dispositivo(&d[0], f->id)) {
+		motivo(f, "la clave del dispositivo no es válida");
+		rc = -EINVAL;
+		goto fin;
+	}
+
+	/* La clave de la canción se desenvuelve aquí y no sale del kernel. */
+	sl_etiqueta_reglas(reglas, sizeof(reglas), et);
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_desenvolver(t, s, &d[0], &d[1], lic, a.licencia.len, et, sizeof(et),
+			    clave, sizeof(clave), &nclave);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "%s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EACCES;
+		goto fin;
+	}
+	if (nclave != 32) {
+		motivo(f, "la licencia no contiene una clave AES-256");
+		rc = -EBADMSG;
+		goto fin;
+	}
+
+	f->aead = crypto_alloc_aead("gcm(aes)", 0, 0);
+	if (IS_ERR(f->aead)) {
+		rc = PTR_ERR(f->aead);
+		f->aead = NULL;
+		motivo(f, "no hay AES-GCM en el kernel");
+		goto fin;
+	}
+	rc = crypto_aead_setkey(f->aead, clave, 32) ?:
+	     crypto_aead_setauthsize(f->aead, TAM_ETIQ_GCM);
+	if (rc) {
+		motivo(f, "no se ha podido preparar AES-GCM");
+		goto fin;
+	}
+	f->tambuf = 4 + (size_t)f->mpt * f->canales * 2 + TAM_ETIQ_GCM;
+	f->buf = kmalloc(f->tambuf, GFP_KERNEL);
+	if (!f->buf) {
+		rc = -ENOMEM;
+		goto fin;
+	}
+	rc = abrir_pcm(f, a.tarjeta, a.dispositivo);
+	if (rc)
+		goto fin;
+	sl_marca_iniciar(&f->marca, f->id);
+	f->siguiente = 0;
+	f->abierto = true;
+	motivo(f, "sonando (nivel %s, dispositivo %s)", nombres[nivel], f->id);
+	rc = 0;
+fin:
+	if (rc)
+		liberar_cancion(f);
+	memzero_explicit(s, sizeof(s));
+	memzero_explicit(clave, sizeof(clave));
+	kfree(d);
+	kfree(lic);
+	return rc;
+}
+
+static ssize_t signet_write(struct file *file, const char __user *ubuf,
+			   size_t n, loff_t *pos)
+{
+	struct signet_fd *f = file->private_data;
+	DECLARE_CRYPTO_WAIT(espera);
+	struct aead_request *req;
+	struct scatterlist sg;
+	size_t lleno, ct;
+	ssize_t rc;
+
+	mutex_lock(&f->m);
+	if (!f->abierto) {
+		rc = -EBADFD;
+		goto fin;
+	}
+	if (f->siguiente >= f->ntramas) {
+		rc = -ENOSPC;
+		goto fin;
+	}
+	lleno = (size_t)f->mpt * f->canales * 2;
+	if (n < TAM_NONCE_GCM + TAM_ETIQ_GCM + 2 ||
+	    n > TAM_NONCE_GCM + lleno + TAM_ETIQ_GCM) {
+		rc = -EINVAL;
+		goto fin;
+	}
+	ct = n - TAM_NONCE_GCM - TAM_ETIQ_GCM;
+	if (ct % (2 * f->canales) || (ct != lleno && f->siguiente != f->ntramas - 1)) {
+		rc = -EINVAL;
+		goto fin;
+	}
+	if (copy_from_user(f->iv, ubuf, TAM_NONCE_GCM) ||
+	    copy_from_user(f->buf + 4, ubuf + TAM_NONCE_GCM, n - TAM_NONCE_GCM)) {
+		rc = -EFAULT;
+		goto fin;
+	}
+	put_unaligned_be32(f->siguiente, f->buf);	/* aad: índice de la trama */
+
+	req = aead_request_alloc(f->aead, GFP_KERNEL);
+	if (!req) {
+		rc = -ENOMEM;
+		goto fin;
+	}
+	sg_init_one(&sg, f->buf, 4 + ct + TAM_ETIQ_GCM);
+	aead_request_set_callback(req, CRYPTO_TFM_REQ_MAY_SLEEP |
+				  CRYPTO_TFM_REQ_MAY_BACKLOG, crypto_req_done, &espera);
+	aead_request_set_ad(req, 4);
+	aead_request_set_crypt(req, &sg, &sg, ct + TAM_ETIQ_GCM, f->iv);
+	rc = crypto_wait_req(crypto_aead_decrypt(req), &espera);
+	aead_request_free(req);
+	if (rc) {
+		motivo(f, "la trama %u no supera la verificación (modificada o fuera de orden)",
+		       f->siguiente);
+		rc = -EBADMSG;
+		goto borrar;
+	}
+	sl_marca_aplicar(&f->marca, (s16 *)(f->buf + 4), ct / (2 * f->canales),
+			 f->canales);
+	rc = a_la_tarjeta(f, (const s16 *)(f->buf + 4), ct / (2 * f->canales));
+	if (rc) {
+		motivo(f, "error al escribir en la tarjeta (%zd)", rc);
+		goto borrar;
+	}
+	f->siguiente++;
+	if (f->siguiente == f->ntramas)
+		motivo(f, "canción terminada");
+	rc = (ssize_t)n;
+borrar:
+	memzero_explicit(f->buf, f->tambuf);
+fin:
+	mutex_unlock(&f->m);
+	return rc;
+}
+
+/* -- Dispositivo ----------------------------------------------------------- */
+static long op_estado(struct signet_fd *f, void __user *arg)
+{
+	struct signet_estado e = { 0 };
+
+	e.nivel = nivel_efectivo();
+	mutex_lock(&global);
+	e.secreto_cargado = secreto_cargado;
+	e.cerrado = cerrado;
+	mutex_unlock(&global);
+	e.sonando = f->abierto;
+	e.version = version_actual;
+	e.medidas_incompletas = medidas_incompletas;
+	strscpy(e.id, f->id, sizeof(e.id));
+	strscpy(e.motivo, f->motivo, sizeof(e.motivo));
+	return copy_to_user(arg, &e, sizeof(e)) ? -EFAULT : 0;
+}
+
+static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct signet_fd *f = file->private_data;
+	void __user *p = (void __user *)arg;
+	long rc;
+
+	if (cmd != SIGNET_IOC_ESTADO && cmd != SIGNET_IOC_ABRIR &&
+	    !capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	mutex_lock(&f->m);
+	switch (cmd) {
+	case SIGNET_IOC_ESTADO:
+		rc = op_estado(f, p);
+		break;
+	case SIGNET_IOC_APROVISIONAR:
+		rc = op_aprovisionar(f, p);
+		break;
+	case SIGNET_IOC_CARGAR:
+		rc = op_cargar(f, p);
+		break;
+	case SIGNET_IOC_ENTRAR:
+		rc = op_entrar(f);
+		break;
+	case SIGNET_IOC_CONVERTIR:
+		rc = op_convertir(f, p);
+		break;
+	case SIGNET_IOC_REVOCAR:
+		rc = op_revocar(f, p);
+		break;
+	case SIGNET_IOC_CERRAR:
+		rc = op_cerrar(f);
+		break;
+	case SIGNET_IOC_ABRIR:
+		rc = op_abrir(f, p);
+		break;
+	default:
+		rc = -ENOTTY;
+	}
+	mutex_unlock(&f->m);
+	return rc;
+}
+
+static int signet_open(struct inode *ino, struct file *file)
+{
+	struct signet_fd *f = kzalloc(sizeof(*f), GFP_KERNEL);
+
+	if (!f)
+		return -ENOMEM;
+	mutex_init(&f->m);
+	file->private_data = f;
+	return 0;
+}
+
+static int signet_release(struct inode *ino, struct file *file)
+{
+	struct signet_fd *f = file->private_data;
+
+	liberar_cancion(f);
+	kfree_sensitive(f);
+	return 0;
+}
+
+static const struct file_operations signet_fops = {
+	.owner = THIS_MODULE,
+	.open = signet_open,
+	.release = signet_release,
+	.write = signet_write,
+	.unlocked_ioctl = signet_ioctl,
+	.llseek = noop_llseek,
+};
+
+static struct miscdevice signet_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "signet",
+	.fops = &signet_fops,
+	.mode = 0666,
+};
+
+static int __init signet_init(void)
+{
+	int rc = misc_register(&signet_misc);
+
+	if (!rc)
+		pr_info("signet: reproductor N2 listo (nivel efectivo %s)\n",
+			nivel_efectivo() == SIGNET_NIVEL_N2 ? "N2" : "N3");
+	return rc;
+}
+
+static void __exit signet_exit(void)
+{
+	misc_deregister(&signet_misc);
+	memzero_explicit(secreto, sizeof(secreto));
+	base = 0;
+}
+
+module_init(signet_init);
+module_exit(signet_exit);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Reproductor .signet de nivel N2 (prototipo)");

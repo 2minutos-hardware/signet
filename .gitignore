@@ -1,0 +1,35 @@
+# Nunca: claves privadas y material de las demos
+claves/
+**/claves/
+*.key
+*.priv
+demo_salida/
+**/compartido/
+**/estado/
+
+# Fuentes de terceros descargadas y todo lo que se compila
+n1/fuentes/
+n1/construccion/
+n2/vm/construccion/
+# La partición EFI de la VM lleva el kernel de Canonical (copiado del sistema)
+n2/vm/esp/
+
+# Generado al compilar (depende de la clave local de la autoridad)
+n2/modulo/signet_autoridad.h
+n2/pruebas/prueba_nucleo
+n2/pruebas/salida/
+n2/arranque/signet-arranque
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+.*.o.d
+.module-common.o
+Module.symvers
+modules.order
+__pycache__/
+*.pyc
+
+# Archivos sueltos de la fase 1
+audio.tar.gz

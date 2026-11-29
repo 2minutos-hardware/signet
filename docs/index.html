@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signet — music you actually own</title>
+<meta name="description" content="Signet is an open format and research prototype for owned music: buy once, play on your devices offline, no account, and every leaked copy leaves a trace.">
+<style>
+  :root {
+    --fondo: #fbfaf7; --texto: #1d1c1a; --suave: #5d5a54; --linea: #e4e0d8;
+    --acento: #8a3b12; --acento-suave: #f4e9e1; --tarjeta: #ffffff;
+    --ok: #2f6b3a; --no: #8a2b2b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fondo: #151412; --texto: #ece9e3; --suave: #a8a39a; --linea: #2d2b27;
+      --acento: #e08a5a; --acento-suave: #2a1f19; --tarjeta: #1c1b18;
+      --ok: #7cc68a; --no: #e08080;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--fondo); color: var(--texto);
+    font: 17px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 860px; margin: 0 auto; padding: 0 22px 80px; }
+  a { color: var(--acento); }
+  header { padding: 72px 0 40px; border-bottom: 1px solid var(--linea); }
+  .marca { display: flex; align-items: center; gap: 12px; font-weight: 650; letter-spacing: .02em; color: var(--suave); }
+  .marca svg { width: 34px; height: 34px; }
+  h1 { font-size: clamp(2.1rem, 5vw, 3.2rem); line-height: 1.12; margin: 22px 0 16px; letter-spacing: -.02em; }
+  .entradilla { font-size: 1.18rem; color: var(--suave); max-width: 640px; margin: 0; }
+  .aviso { margin-top: 26px; display: inline-block; font-size: .92rem; background: var(--acento-suave);
+           color: var(--texto); border-radius: 8px; padding: 8px 14px; }
+  section { padding: 44px 0 8px; }
+  h2 { font-size: 1.55rem; letter-spacing: -.01em; margin: 0 0 14px; }
+  h3 { font-size: 1.08rem; margin: 0 0 6px; }
+  p { margin: 0 0 14px; }
+  .rejilla { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); margin-top: 18px; }
+  .tarjeta { background: var(--tarjeta); border: 1px solid var(--linea); border-radius: 12px; padding: 18px 20px; }
+  .tarjeta p { color: var(--suave); font-size: .97rem; margin: 0; }
+  figure { margin: 24px 0 8px; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--suave); font-size: .9rem; margin-top: 8px; }
+  table { width: 100%; border-collapse: collapse; margin: 16px 0 6px; font-size: .96rem; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--linea); }
+  th { color: var(--suave); font-weight: 600; font-size: .85rem; text-transform: uppercase; letter-spacing: .05em; }
+  td:first-child { font-weight: 650; white-space: nowrap; }
+  ul.lista { padding-left: 1.1em; margin: 8px 0 16px; }
+  ul.lista li { margin: 5px 0; }
+  .si::marker { content: "✓  "; color: var(--ok); }
+  .aun::marker { content: "–  "; color: var(--no); }
+  code { font: .9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--acento-suave); padding: 1px 5px; border-radius: 5px; }
+  .cifras { display: flex; flex-wrap: wrap; gap: 14px; margin: 18px 0 6px; }
+  .cifra { flex: 1 1 170px; border-left: 3px solid var(--acento); padding: 4px 0 4px 14px; }
+  .cifra b { display: block; font-size: 1.5rem; line-height: 1.2; }
+  .cifra span { color: var(--suave); font-size: .9rem; }
+  footer { margin-top: 56px; padding-top: 22px; border-top: 1px solid var(--linea); color: var(--suave); font-size: .9rem; }
+  /* diagrama */
+  .d-caja { fill: var(--tarjeta); stroke: var(--linea); stroke-width: 1.5; }
+  .d-seguro { fill: var(--acento-suave); stroke: var(--acento); stroke-width: 1.5; }
+  .d-texto { fill: var(--texto); font: 600 14px ui-sans-serif, system-ui, sans-serif; }
+  .d-sub { fill: var(--suave); font: 12.5px ui-sans-serif, system-ui, sans-serif; }
+  .d-flecha { stroke: var(--suave); stroke-width: 1.6; fill: none; marker-end: url(#punta); }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="marca">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="20" cy="20" r="10.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M15 23.5c1.2 1.6 2.9 2.4 5 2.4 2.6 0 4.3-1.2 4.3-3.1 0-4.2-8.8-2.3-8.8-6.6 0-1.8 1.6-3.1 4.1-3.1 1.8 0 3.3.7 4.4 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    Signet
+  </div>
+  <h1>Music you actually own.</h1>
+  <p class="entradilla">An open file format for buying music once and keeping it. It plays on your devices with no internet and no account, the file can't simply be shared, and any copy that leaks leaves a trace.</p>
+  <p class="aviso">Research prototype. Everything runs in emulators and nothing has been security-reviewed yet.</p>
+</header>
+
+<section>
+  <h2>Why</h2>
+  <p>Streaming downloads can't leave the app, and DRM-free files can't stop anything. Signet sits in between: <b>real ownership</b>, with protection that is reasonable rather than absolute. Anything that comes out of a speaker can be recorded, so the goal isn't to make copying impossible. Signet makes easy copying impossible and makes every leak traceable, without punishing the people who paid.</p>
+  <div class="rejilla">
+    <div class="tarjeta"><h3>Yours, offline</h3><p>No account and no server needed to play. You can lend, resell and pass music on; the protocol for that is designed but not built yet.</p></div>
+    <div class="tarjeta"><h3>Open by design</h3><p>Standard cryptography (AES-GCM, RSA-OAEP, TPM 2.0, OP-TEE), open code and an open specification. Security rests on keys, not on secrecy.</p></div>
+    <div class="tarjeta"><h3>No extra hardware</h3><p>It uses the secure hardware people already have: the TPM in their PC, or the TrustZone TEE in their phone, car or board.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>How it works</h2>
+  <p>A song is encrypted <b>once</b> at the source. Each purchase only adds a small licence: the song key, sealed to the buyer's device. Every device runs the same open player, but each one has its own secret, its own "dialect", held in secure hardware, so a licence only opens on the device it was sold to.</p>
+  <figure>
+    <svg viewBox="0 0 820 230" role="img" aria-label="The label encrypts the song once; the store adds a licence sealed to the buyer's device; inside the device's secure hardware the song is decrypted and watermarked, and only then reaches the speakers.">
+      <defs><marker id="punta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" style="fill:var(--suave)"/></marker></defs>
+      <rect class="d-caja" x="10" y="40" width="170" height="92" rx="12"/>
+      <text class="d-texto" x="95" y="74" text-anchor="middle">Label</text>
+      <text class="d-sub" x="95" y="96" text-anchor="middle">encrypts the song</text>
+      <text class="d-sub" x="95" y="114" text-anchor="middle">once (AES-256-GCM)</text>
+      <path class="d-flecha" d="M182 86H232"/>
+      <rect class="d-caja" x="236" y="40" width="170" height="92" rx="12"/>
+      <text class="d-texto" x="321" y="74" text-anchor="middle">Store</text>
+      <text class="d-sub" x="321" y="96" text-anchor="middle">seals the key to the</text>
+      <text class="d-sub" x="321" y="114" text-anchor="middle">buyer's device key</text>
+      <path class="d-flecha" d="M408 86H458"/>
+      <rect class="d-seguro" x="462" y="20" width="200" height="132" rx="12"/>
+      <text class="d-texto" x="562" y="50" text-anchor="middle">Device secure hardware</text>
+      <text class="d-sub" x="562" y="74" text-anchor="middle">TPM + kernel module (N2)</text>
+      <text class="d-sub" x="562" y="92" text-anchor="middle">or TEE (N1)</text>
+      <text class="d-sub" x="562" y="116" text-anchor="middle">unseals · decrypts ·</text>
+      <text class="d-sub" x="562" y="134" text-anchor="middle">watermarks</text>
+      <path class="d-flecha" d="M664 86H714"/>
+      <rect class="d-caja" x="718" y="40" width="94" height="92" rx="12"/>
+      <text class="d-texto" x="765" y="80" text-anchor="middle">Speakers</text>
+      <text class="d-sub" x="765" y="102" text-anchor="middle">marked</text>
+      <text class="d-sub" x="562" y="196" text-anchor="middle">The operating system only ever carries encrypted data.</text>
+      <path d="M462 170H662" stroke="var(--acento)" stroke-width="1.2" stroke-dasharray="4 4"/>
+    </svg>
+    <figcaption>The licence is bound to the release rules (such as the minimum security level), so tampering with the rules makes the licence unreadable.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Security levels</h2>
+  <table>
+    <thead><tr><th>Level</th><th>Where music is decrypted</th><th>Meant for</th></tr></thead>
+    <tbody>
+      <tr><td>N1</td><td>Inside a Trusted Execution Environment (Arm TrustZone with OP-TEE), with the audio output owned by the secure world.</td><td>Cars, phones, dedicated players</td></tr>
+      <tr><td>N2</td><td>In a Linux kernel module with the TPM, Secure Boot, kernel lockdown and a signed, measured boot image.</td><td>PCs, the most they can do without extra hardware</td></tr>
+      <tr><td>N3</td><td>In a user-space player with the TPM.</td><td>Demonstration only</td></tr>
+    </tbody>
+  </table>
+  <p>Each release states its minimum level: a premiere that needs N2 will not play through an N3 player.</p>
+</section>
+
+<section>
+  <h2>What the prototype shows</h2>
+  <div class="cifras">
+    <div class="cifra"><b>z ≈ 320</b><span>watermark in what reached the speakers</span></div>
+    <div class="cifra"><b>z ≈ 120</b><span>after a simulated analogue re-recording</span></div>
+    <div class="cifra"><b>z ≈ 4</b><span>the original, unmarked</span></div>
+  </div>
+  <ul class="lista">
+    <li class="si">A song plays only on the device it was sold to, in user space (N3), in a Linux kernel module under Secure Boot (N2) and inside OP-TEE (N1).</li>
+    <li class="si">Boot-image updates don't lose purchases: an authority approves each signed image, and every device converts the approval into its own.</li>
+    <li class="si">Rolling back to a revoked image fails, thanks to a monotonic TPM counter that survives being deleted and recreated.</li>
+    <li class="si">These attacks fail:
+      <ul class="lista">
+        <li class="si">copying the file or the device key;</li>
+        <li class="si">a modified audio frame or downgraded rules;</li>
+        <li class="si">a modified kernel module or trusted application;</li>
+        <li class="si">an unsigned or unapproved boot image;</li>
+        <li class="si">disabling Secure Boot, or enrolling your own key;</li>
+        <li class="si">reading kernel or secure-world memory;</li>
+        <li class="si">recording through a loopback sound card.</li>
+      </ul>
+    </li>
+  </ul>
+  <h3>Not shown yet</h3>
+  <ul class="lista">
+    <li class="aun">Real hardware: everything runs in emulators (QEMU, swtpm), with fixed emulated device secrets.</li>
+    <li class="aun">Physical and active bus attacks, and a real secure audio path for N1.</li>
+    <li class="aun">Watermark robustness with real music, lossy compression and resampling.</li>
+    <li class="aun">Bluetooth on N2, and coexistence with desktop sound servers.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Where it needs partners</h2>
+  <p>The last mile of protection always belongs to whoever controls the platform. Signet is built to be adopted, not imposed:</p>
+  <div class="rejilla">
+    <div class="tarjeta"><h3>Linux distributions</h3><p>Ship the kernel module and approve signed boot images (UKIs), much as distributions already do for TPM-backed disk encryption.</p></div>
+    <div class="tarjeta"><h3>Carmakers and Tier-1s</h3><p>Integrate Signet as an audio format on infotainment platforms that already run OP-TEE, as Dolby Atmos and other formats are integrated today.</p></div>
+    <div class="tarjeta"><h3>SoC and OS vendors</h3><p>Allow a Signet trusted application in the TEE and a secure audio path, on phones and on PCs.</p></div>
+    <div class="tarjeta"><h3>Artists and labels</h3><p>Releases worth protecting: signed authenticity, numbered editions, legal resale.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Next steps</h2>
+  <ul class="lista">
+    <li>A public specification (v0.1) and a security review.</li>
+    <li>FLAC with selective encryption, a personal key with device pairing, and lending and resale.</li>
+    <li>Real hardware: a mini PC with a firmware TPM, and an Arm board with secure boot, OP-TEE and an audio interface assignable to the secure world.</li>
+  </ul>
+</section>
+
+<footer>
+  Signet is a research prototype. Code under GPL-2.0; specification, documentation and this page under CC BY 4.0.
+</footer>
+</main>
+</body>
+</html>
