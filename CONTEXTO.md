@@ -7,12 +7,12 @@ hilo. Si eres una sesión de Claude: lee esto y `LEEME.md` antes de nada.
 - **Nombre:** Signet, con archivos `.signet` (antes «sello», un nombre
   provisional). `.sig` se descartó porque es la extensión de las firmas de
   GnuPG y de `signify`.
-- **Repositorio:** privado, en `github.com/2minutos-hardware/signet`.
+- **Repositorio:** público, en `github.com/2minutos-hardware/signet`; web en
+  `https://2minutos-hardware.github.io/signet/` (GitHub Pages, desde `docs/`).
   - Código GPL-2.0; especificación, documentación y web CC BY 4.0.
   - `README.md` y la web (`docs/`, GitHub Pages) están en inglés; las notas
     de diseño, en español.
-  - La web no se activa hasta que el repositorio sea público: con un plan de
-    pago, Pages publicaría en abierto aunque el repositorio sea privado.
+  - El repositorio se hizo público el 29-11-2026, tras revisarlo.
 
 ## La idea
 
