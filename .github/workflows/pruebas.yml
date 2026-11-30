@@ -1,0 +1,40 @@
+# Pruebas rápidas en cada push: el núcleo TPM de signet.ko contra swtpm
+# (protocolo, aprobaciones, revocación y ataques, incluidos los del bus) y la
+# demostración N3. No hacen falta secretos: todas las claves de prueba (la
+# autoridad, el fabricante de TPM de pruebas) se crean en cada ejecución.
+#
+# Las demostraciones en VM (N2 con Secure Boot, N1 con OP-TEE) son largas y
+# se ejecutan a mano: véanse n2/vm/LEEME.md y n1/LEEME.md.
+name: Pruebas
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Paquetes
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            swtpm swtpm-tools gnutls-bin tpm2-tools libtss2-tcti-swtpm0t64 \
+            libssl-dev python3-cryptography python3-numpy
+          swtpm --version | head -1
+          tpm2_startup --version | head -1
+
+      - name: Núcleo de signet.ko contra swtpm (21 pasos, ataques incluidos)
+        run: n2/pruebas/prueba_nucleo.sh
+
+      - name: Demostración N3 (dos TPM simulados)
+        run: |
+          ./demo.sh 2>&1 | tee demo.log
+          grep -q "MARCA ENCONTRADA" demo.log
