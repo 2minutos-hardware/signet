@@ -1,5 +1,7 @@
 # Signet
 
+[![Tests](https://github.com/2minutos-hardware/signet/actions/workflows/pruebas.yml/badge.svg)](https://github.com/2minutos-hardware/signet/actions/workflows/pruebas.yml)
+
 **Music you actually own.** Signet is an open file format, and a research
 prototype, for buying music once and keeping it:
 
@@ -135,6 +137,11 @@ Not shown:
 | `CONTEXTO.md`, `FASE2.md`, `LEEME.md`, `*/LEEME.md` | Design notes and build guides (Spanish) |
 
 ## Running the demos
+
+On every push, GitHub Actions runs the TPM core test against swtpm (21 steps,
+including the bus attacks) and the N3 demo
+([workflow](.github/workflows/pruebas.yml)). The VM demos below take longer
+and are run by hand.
 
 All on Ubuntu 26.10 (x86-64).
 
