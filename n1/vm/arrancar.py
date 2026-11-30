@@ -36,7 +36,9 @@ def main():
     qemu = [
         "qemu-system-aarch64",
         "-machine", "virt,secure=on,gic-version=3,virtualization=false,acpi=off,mte=off",
-        "-cpu", "cortex-a57", "-smp", "2", "-m", "1024",
+        # «max» tiene FEAT_RNG (RNDR), que OP-TEE usa para sembrar su generador
+        # (véase vm/parches/); sus extensiones de puntero y SVE, sin uso aquí.
+        "-cpu", "max,pauth=off,sve=off,sme=off", "-smp", "2", "-m", "1024",
         "-bios", os.path.join(C, "flash.bin"),
         "-kernel", os.path.join(C, "linux", "arch", "arm64", "boot", "Image"),
         "-initrd", os.path.join(C, "initrd.cpio.gz"),

@@ -15,6 +15,7 @@ el mundo seguro. QEMU emula una placa ARM64 (`virt,secure=on`) con:
 | `vm/construir.sh` | Compila OP-TEE, TF-A, las TA, el cliente y el initramfs, y monta `flash.bin` |
 | `vm/arrancar.py` | Arranca QEMU, guía a U-Boot y guarda la UART segura en `compartido/uart_segura.log` |
 | `vm/dac.py` | Convierte las líneas `SIGNET-PCM:` de la UART segura en `altavoces.wav` |
+| `vm/parches/optee_os-rndr.patch` | Siembra el generador de OP-TEE con RNDRRS (véase abajo). `construir.sh` lo aplica |
 | `demo_vm.sh` | La demostración completa |
 
 La TA reutiliza la marca de agua (`n2/modulo/signet_marca.c`) y el cálculo del
@@ -53,6 +54,20 @@ n1/vm/construir.sh
 ```bash
 n1/demo_vm.sh
 ```
+
+## Generador de números aleatorios
+
+En QEMU, OP-TEE siembra por defecto su generador con el reloj del arranque
+(`__plat_init_soft_prng`, solo con `CFG_INSECURE`), que se repite de un
+arranque a otro: dos aprovisionamientos desde cero llegaron a dar la misma
+clave de dispositivo. El parche `vm/parches/optee_os-rndr.patch` lo siembra con
+la instrucción RNDRRS (FEAT_RNG, Armv8.5), que en QEMU saca la entropía del
+anfitrión y en un chip real de su generador físico. Si la CPU no tiene
+FEAT_RNG, OP-TEE se para en lugar de crear claves predecibles. Por eso la VM
+usa `-cpu max` (el Cortex-A57 no tiene RNDR).
+
+Comprobado: tres aprovisionamientos desde cero dan tres claves distintas, y
+con `-cpu cortex-a57` OP-TEE se niega a arrancar.
 
 ## Qué se demuestra y qué no
 

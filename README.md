@@ -19,6 +19,10 @@ device.
 > QEMU). Nothing here has been security-reviewed, and it is not meant to
 > protect real content yet.
 
+**Specification:** [SPEC.md](SPEC.md), version 0.1 (draft). It covers the
+file format, the licence, the watermark, and the N2 and N1 profiles, with
+test vectors.
+
 ## Security levels
 
 | Level | Where the music is decrypted | Prototype | Demonstrated in |
@@ -68,6 +72,11 @@ TEE. No level asks the listener to buy a chip.
   session (ECDH P-256) with parameter encryption, so the bus can't be sniffed.
   The implementation is our own, because distribution kernels don't enable
   `CONFIG_TCG_TPM2_HMAC`.
+- **An authenticated TPM.** The salt is encrypted to the TPM's endorsement
+  key (EK), and only once its certificate, read from the TPM's NV, chains to
+  a TPM manufacturer root compiled into the module. The module checks the
+  chain with the kernel's own X.509 parser and keyrings. An attacker
+  interposed on the bus can't stand in for the TPM.
 - **Platform checks.** The module requires `lockdown=confidentiality`.
   Playback only goes to an allow-list of real sound cards (never
   `snd-aloop`). Provisioning is refused when the firmware didn't measure the
@@ -88,6 +97,8 @@ Shown in the demos:
   - enrolling your own MOK;
   - rolling back to a revoked boot image;
   - deleting and recreating the revocation counter;
+  - a TPM without an EK certificate, or from an unknown manufacturer;
+  - an interposer on the TPM bus that swaps the EK for its own key;
   - reading kernel or secure-world memory;
   - recording through a loopback sound card.
 - Purchases survive a boot-image update.
@@ -96,8 +107,10 @@ Not shown:
 
 - **Real hardware.** Everything runs in emulators (swtpm, QEMU); emulated
   secure storage uses a fixed hardware unique key.
-- **Physical attacks and active bus attacks.** The TPM primary key is not
-  authenticated, so an active attacker on the bus isn't covered.
+- **Physical attacks** on the TPM or the SoC. An active attacker on the bus
+  can't read secrets, because sessions are salted to the certified EK. PCR
+  and counter reads aren't authenticated yet, though, so such an attacker
+  could make the module skip a revocation step.
 - **A real secure audio path for N1.** The secure UART stands in for an I2S
   interface assigned to the secure world.
 - **Watermark robustness.** Not yet tested with real music, lossy compression
@@ -108,12 +121,14 @@ Not shown:
 
 | Path | Contents |
 |---|---|
+| `SPEC.md` | The specification, version 0.1 (draft) |
 | `signet/` | The format, the N3 player, the store tools, the watermark and its detector (Python) |
 | `demo.sh` | N3 demo (TPM or swtpm) |
 | `n2/modulo/` | `signet.ko`: the N2 kernel module and its portable TPM core |
 | `n2/arranque/` | `signet-arranque`: what the initramfs runs |
 | `n2/firmar_estado.py` | The authority: approve UKIs, revoke old versions |
 | `n2/pruebas/` | The same TPM core in user space, tested against swtpm |
+| `n2/fabricar_tpm.sh` | "Manufactures" a swtpm with a certified P-256 EK, as a TPM vendor would |
 | `n2/vm/` | Build and run the Secure Boot VM (shim → UKI) |
 | `n1/ta/`, `n1/cliente/` | The OP-TEE trusted application and its normal-world client |
 | `n1/vm/` | Build and run the TrustZone VM (TF-A, OP-TEE, U-Boot, Linux) |

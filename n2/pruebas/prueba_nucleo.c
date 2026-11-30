@@ -39,6 +39,8 @@ static void morir(const char *que, int rc)
 {
 	if (rc > 0)
 		fprintf(stderr, "%s: el TPM responde 0x%03x\n", que, rc);
+	else if (sl_explicar(rc))
+		fprintf(stderr, "%s: %s\n", que, sl_explicar(rc));
 	else
 		fprintf(stderr, "%s: error %d (%s)\n", que, rc, strerror(-rc));
 	exit(2);

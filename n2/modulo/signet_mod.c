@@ -98,6 +98,13 @@ static u32 nivel_efectivo(void)
 }
 
 /* -- TPM ---------------------------------------------------------------------- */
+/*
+ * La EK del TPM, comprobada con su certificado la primera vez que hace falta
+ * (en el initramfs). Desde entonces, todas las sesiones con sal van para ella.
+ */
+static u8 ek_xy[64];
+static bool ek_comprobada;
+
 static struct sl_tpm *tpm_abrir(struct tpm_chip **chip)
 {
 	struct sl_tpm *t;
@@ -116,11 +123,19 @@ static struct sl_tpm *tpm_abrir(struct tpm_chip **chip)
 		return ERR_PTR(-ENOMEM);
 	}
 	t->transporte = *chip;
+	if (READ_ONCE(ek_comprobada)) {
+		memcpy(t->ek_xy, ek_xy, sizeof(ek_xy));
+		t->ek_ok = 1;
+	}
 	return t;
 }
 
 static void tpm_cerrar(struct sl_tpm *t, struct tpm_chip *chip)
 {
+	if (t->ek_ok && !READ_ONCE(ek_comprobada)) {
+		memcpy(ek_xy, t->ek_xy, sizeof(ek_xy));
+		WRITE_ONCE(ek_comprobada, true);
+	}
 	tpm_put_ops(chip);
 	put_device(&chip->dev);
 	kfree_sensitive(t);
@@ -128,6 +143,8 @@ static void tpm_cerrar(struct sl_tpm *t, struct tpm_chip *chip)
 
 static const char *explicar_tpm(int rc)
 {
+	if (sl_explicar(rc))
+		return sl_explicar(rc);
 	if (rc < 0)
 		return "error de comunicación con el TPM";
 	switch (rc & 0xfff) {
@@ -943,4 +960,8 @@ static void __exit signet_exit(void)
 module_init(signet_init);
 module_exit(signet_exit);
 MODULE_LICENSE("GPL");
+/* La cadena del certificado de la EK suele ir firmada con ECDSA (módulo aparte
+ * en los kernels de distribución). Con modprobe se carga antes; un initramfs
+ * que use insmod tiene que incluirla él (véase n2/vm/construir.sh). */
+MODULE_SOFTDEP("pre: ecdsa_generic");
 MODULE_DESCRIPTION("Reproductor .signet de nivel N2 (prototipo)");

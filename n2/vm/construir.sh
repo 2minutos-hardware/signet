@@ -86,6 +86,7 @@ ORDEN=(
   kernel/sound/hda/core/snd-intel-sdw-acpi kernel/sound/hda/core/snd-intel-dspcfg
   kernel/sound/hda/core/snd-hda-core kernel/sound/hda/common/snd-hda-codec
   kernel/sound/hda/codecs/snd-hda-codec-generic kernel/sound/hda/controllers/snd-hda-intel
+  kernel/crypto/ecdsa_generic   # signet.ko comprueba con ella la cadena del certificado de la EK
 )
 : > "$R/m/orden"
 for m in "${ORDEN[@]}"; do

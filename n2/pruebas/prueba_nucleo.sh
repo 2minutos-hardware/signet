@@ -16,6 +16,7 @@ D="${1:-$AQUI/salida}"
 P=2361
 AUTORIDAD="$N2/vm/claves/autoridad.pem"
 rm -rf "$D"; mkdir -p "$D/tpm" "$D/disp"
+"$N2/fabricar_tpm.sh" "$D/tpm"   # TPM con EK certificada por el fabricante de pruebas
 make -s -C "$AQUI"
 N="$AQUI/prueba_nucleo"
 S="python3 -m signet"
@@ -184,5 +185,35 @@ echo "  contador antes: $ANTES; después de borrarlo y crearlo otra vez: $DESPUE
 debe_fallar $N $P desprecintar "$D/disp" "$D/v1_local_guardada.apl"
 echo "  (lo que sí consigue es bloquear el dispositivo, como borrar sus archivos:"
 echo "   hay que volver a aprovisionar, y para no perder compras hace falta la recuperación)"
+
+P2=$((P + 4))
+otro_tpm() {   # arranca un segundo swtpm con el estado del directorio dado
+  swtpm_ioctl --tcp 127.0.0.1:$((P2 + 1)) -s 2>/dev/null || true; sleep 0.3
+  swtpm socket --tpmstate dir="$1" --tpm2 --server type=tcp,port=$P2 \
+    --ctrl type=tcp,port=$((P2 + 1)) --flags not-need-init,startup-clear --daemon
+  sleep 0.3
+}
+parar_otro() { swtpm_ioctl --tcp 127.0.0.1:$((P2 + 1)) -s 2>/dev/null || true; sleep 0.3; }
+trap 'parar_tpm; parar_otro' EXIT
+
+titulo "17. ATAQUE: un TPM sin certificado de su EK (un emulador cualquiera)"
+mkdir -p "$D/tpm_sin_cert" "$D/disp_sin_cert"
+otro_tpm "$D/tpm_sin_cert"
+debe_fallar $N $P2 aprovisionar "$D/disp_sin_cert"
+
+titulo "18. ATAQUE: un TPM certificado por un fabricante que no está entre las raíces"
+SIGNET_FABRICANTE="$D/otro_fabricante" "$N2/fabricar_tpm.sh" "$D/tpm_otro" >/dev/null
+mkdir -p "$D/disp_otro"
+otro_tpm "$D/tpm_otro"
+debe_fallar $N $P2 aprovisionar "$D/disp_otro"
+
+titulo "19. ATAQUE: alguien interpuesto en el bus cambia la EK por una clave suya"
+"$N2/fabricar_tpm.sh" "$D/tpm_bus" >/dev/null
+mkdir -p "$D/disp_bus"
+otro_tpm "$D/tpm_bus"
+SIGNET_INTERPOSITOR=ek debe_fallar $N $P2 aprovisionar "$D/disp_bus"
+echo "  Control, el mismo TPM sin nadie en medio:"
+$N $P2 aprovisionar "$D/disp_bus" >/dev/null && echo "  ✓ aprovisiona"
+parar_otro
 
 titulo "Fin: el núcleo funciona contra swtpm y los ataques fallan"

@@ -1,0 +1,59 @@
+diff --git a/core/arch/arm/plat-vexpress/signet_rndr.c b/core/arch/arm/plat-vexpress/signet_rndr.c
+new file mode 100644
+index 0000000..e1e4264
+--- /dev/null
++++ b/core/arch/arm/plat-vexpress/signet_rndr.c
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Signet: siembra el generador de OP-TEE con la instrucción RNDRRS (FEAT_RNG,
++ * Armv8.5) en lugar de con el reloj del arranque, que es lo que hace OP-TEE por
++ * defecto en QEMU y que repite valores de un arranque a otro. En QEMU, RNDRRS
++ * saca la entropía del anfitrión; en un chip real, de su generador físico.
++ * Sin FEAT_RNG no se arranca: mejor parar que crear claves predecibles.
++ */
++#include <arm.h>
++#include <crypto/crypto.h>
++#include <kernel/panic.h>
++#include <trace.h>
++#include <types_ext.h>
++
++#define ISAR0_RNDR_SHIFT	60
++
++static bool rndrrs(uint64_t *v)
++{
++	uint64_t ok;
++
++	/* RNDRRS = s3_3_c2_c4_1; si falla, deja Z = 1 y el valor a 0. */
++	asm volatile("mrs %0, s3_3_c2_c4_1\n\tcset %1, ne" : "=r"(*v), "=r"(ok) : : "cc");
++	return ok;
++}
++
++void plat_init_soft_prng(void)
++{
++	uint64_t isar0, semilla[4];
++	unsigned int i, intentos;
++
++	asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
++	if (!((isar0 >> ISAR0_RNDR_SHIFT) & 0xf))
++		panic("signet: la CPU no tiene FEAT_RNG (RNDR): sin entropía");
++	for (i = 0; i < ARRAY_SIZE(semilla); i++) {
++		for (intentos = 0; !rndrrs(&semilla[i]); intentos++)
++			if (intentos > 1000)
++				panic("signet: RNDRRS no da entropía");
++	}
++	if (crypto_rng_init(semilla, sizeof(semilla)))
++		panic();
++	IMSG("signet: generador sembrado con RNDRRS (FEAT_RNG)");
++}
+diff --git a/core/arch/arm/plat-vexpress/sub.mk b/core/arch/arm/plat-vexpress/sub.mk
+index 4c5aacc..3ae75a2 100644
+--- a/core/arch/arm/plat-vexpress/sub.mk
++++ b/core/arch/arm/plat-vexpress/sub.mk
+@@ -4,3 +4,6 @@ ifeq ($(PLATFORM_FLAVOR_juno),y)
+ srcs-$(CFG_ARM32_core) += juno_core_pos_a32.S
+ srcs-$(CFG_ARM64_core) += juno_core_pos_a64.S
+ endif
++ifeq ($(PLATFORM_FLAVOR_qemu_armv8a),y)
++srcs-$(CFG_WITH_SOFTWARE_PRNG) += signet_rndr.c
++endif

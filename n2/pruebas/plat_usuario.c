@@ -16,8 +16,12 @@
 #include <openssl/hmac.h>
 #include <openssl/params.h>
 #include <openssl/rand.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
 
 #include "signet_plat.h"
+#include "signet_raices.h"
+#include "signet_tpm.h"
 
 void sl_sha256(const u8 *datos, size_t n, u8 salida[32])
 {
@@ -107,6 +111,51 @@ static int todo(int fd, u8 *b, size_t n, int escribir)
 }
 
 /*
+ * Ataque de prueba (SIGNET_INTERPOSITOR=ek): alguien interpuesto en el bus del
+ * TPM cambia la EK que devuelve CreatePrimary por una clave suya, para poder
+ * descifrar la sal de las sesiones y, con ella, todo lo que viaja cifrado.
+ */
+static void interponer(const u8 *cmd, size_t n, u8 *rsp, size_t nrsp)
+{
+	static u8 suya[64];
+	static int hecha;
+	const char *modo = getenv("SIGNET_INTERPOSITOR");
+	size_t i = 20;		/* cabecera, handle, paramSize y tamaño de TPM2B_PUBLIC */
+	BIGNUM *x = NULL, *y = NULL;
+	EVP_PKEY *k;
+
+	if (!modo || strcmp(modo, "ek") || n < 14 || nrsp < 20 ||
+	    rsp[6] | rsp[7] | rsp[8] | rsp[9] ||			/* rc != 0 */
+	    cmd[6] | cmd[7] || cmd[8] != 0x01 || cmd[9] != 0x31 ||	/* CreatePrimary */
+	    cmd[10] != 0x40 || cmd[11] || cmd[12] || cmd[13] != 0x0b)	/* endorsement */
+		return;
+	if (!hecha) {
+		k = EVP_EC_gen("P-256");
+		if (!k || !EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_EC_PUB_X, &x) ||
+		    !EVP_PKEY_get_bn_param(k, OSSL_PKEY_PARAM_EC_PUB_Y, &y))
+			abort();
+		BN_bn2binpad(x, suya, 32);
+		BN_bn2binpad(y, suya + 32, 32);
+		BN_free(x);
+		BN_free(y);
+		EVP_PKEY_free(k);
+		hecha = 1;
+	}
+	/* tipo, nameAlg, atributos, authPolicy, simétrico, esquema, curva, kdf */
+	i += 8;
+	i += 2 + (rsp[i] << 8 | rsp[i + 1]);
+	i += (rsp[i] << 8 | rsp[i + 1]) == 0x0010 ? 2 : 6;
+	i += (rsp[i] << 8 | rsp[i + 1]) == 0x0010 ? 2 : 4;
+	i += 2;
+	i += (rsp[i] << 8 | rsp[i + 1]) == 0x0010 ? 2 : 4;
+	if (i + 2 + 32 + 2 + 32 > nrsp)
+		return;
+	memcpy(rsp + i + 2, suya, 32);
+	memcpy(rsp + i + 2 + 32 + 2, suya + 32, 32);
+	fprintf(stderr, "  [interpuesto en el bus] cambio la EK del TPM por la mía\n");
+}
+
+/*
  * `transporte` apunta a un int: >0 es el puerto TCP de swtpm; <0 es -fd de un
  * dispositivo TPM ya abierto (/dev/tpmrm0), que responde con un solo read().
  */
@@ -123,6 +172,7 @@ int sl_transmitir(void *transporte, const u8 *cmd, size_t n, u8 *rsp,
 		if (r < 10)
 			return -EIO;
 		*nrsp = (size_t)r;
+		interponer(cmd, n, rsp, *nrsp);
 		return 0;
 	}
 	struct sockaddr_in dir = { .sin_family = AF_INET,
@@ -149,10 +199,68 @@ int sl_transmitir(void *transporte, const u8 *cmd, size_t n, u8 *rsp,
 		*nrsp = total;
 	}
 	close(fd);
+	if (!rc)
+		interponer(cmd, n, rsp, *nrsp);
 	return rc;
 }
 
 void sl_borrar(void *p, size_t n)
 {
 	explicit_bzero(p, n);
+}
+
+/* La misma comprobación que hace el kernel con sus anillos de claves. */
+int sl_verificar_ek(const struct sl_der *ek, const struct sl_der *cadena,
+		    int ncadena, u8 xy[64])
+{
+	X509_STORE *almacen = X509_STORE_new();
+	STACK_OF(X509) *intermedios = sk_X509_new_null();
+	X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+	X509 *hoja = NULL, *c;
+	BIGNUM *x = NULL, *y = NULL;
+	const unsigned char *p;
+	EVP_PKEY *clave;
+	char curva[32];
+	size_t i;
+	int rc = SL_E_CADENA;
+
+	if (!almacen || !intermedios || !ctx)
+		goto fin;
+	for (i = 0; i < sizeof(signet_raices) / sizeof(signet_raices[0]); i++) {
+		p = signet_raices[i].p;
+		c = d2i_X509(NULL, &p, signet_raices[i].n);
+		if (c) {
+			X509_STORE_add_cert(almacen, c);
+			X509_free(c);
+		}
+	}
+	for (i = 0; i < (size_t)ncadena; i++) {
+		p = cadena[i].p;
+		c = d2i_X509(NULL, &p, cadena[i].n);
+		if (c)
+			sk_X509_push(intermedios, c);
+	}
+	p = ek->p;
+	hoja = d2i_X509(NULL, &p, ek->n);
+	if (!hoja || X509_STORE_CTX_init(ctx, almacen, hoja, intermedios) != 1 ||
+	    X509_verify_cert(ctx) != 1)
+		goto fin;
+	clave = X509_get0_pubkey(hoja);
+	if (!clave || EVP_PKEY_get_base_id(clave) != EVP_PKEY_EC ||
+	    !EVP_PKEY_get_utf8_string_param(clave, OSSL_PKEY_PARAM_GROUP_NAME,
+					    curva, sizeof(curva), NULL) ||
+	    strcmp(curva, "prime256v1") ||
+	    !EVP_PKEY_get_bn_param(clave, OSSL_PKEY_PARAM_EC_PUB_X, &x) ||
+	    !EVP_PKEY_get_bn_param(clave, OSSL_PKEY_PARAM_EC_PUB_Y, &y) ||
+	    BN_bn2binpad(x, xy, 32) != 32 || BN_bn2binpad(y, xy + 32, 32) != 32)
+		goto fin;
+	rc = 0;
+fin:
+	BN_free(x);
+	BN_free(y);
+	X509_free(hoja);
+	sk_X509_pop_free(intermedios, X509_free);
+	X509_STORE_CTX_free(ctx);
+	X509_STORE_free(almacen);
+	return rc;
 }

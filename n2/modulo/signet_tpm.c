@@ -24,6 +24,8 @@
 #define CC_SIGN			0x0000015D
 #define CC_UNSEAL		0x0000015E
 #define CC_FLUSH		0x00000165
+#define CC_NV_READ_PUBLIC	0x00000169
+#define CC_GET_CAPABILITY	0x0000017A
 #define CC_LOAD_EXTERNAL	0x00000167
 #define CC_POLICY_AUTHORIZE	0x0000016A
 #define CC_START_AUTH		0x00000176
@@ -35,6 +37,7 @@
 
 #define RH_OWNER		0x40000001
 #define RH_NULL			0x40000007
+#define RH_ENDORSEMENT		0x4000000B
 #define RS_PW			0x40000009
 
 #define ALG_RSA			0x0001
@@ -60,6 +63,7 @@
 #define OBJ_FIXEDPARENT		(1u << 4)
 #define OBJ_SENSITIVEDATAORIGIN	(1u << 5)
 #define OBJ_USERWITHAUTH	(1u << 6)
+#define OBJ_ADMINWITHPOLICY	(1u << 7)
 #define OBJ_NODA		(1u << 10)
 #define OBJ_RESTRICTED		(1u << 16)
 #define OBJ_DECRYPT		(1u << 17)
@@ -502,6 +506,8 @@ void sl_vaciar(struct sl_tpm *t, u32 handle)
 	ejecutar(t, &o);
 }
 
+static int cargar_ek(struct sl_tpm *t);
+
 static int iniciar_sesion(struct sl_tpm *t, u8 tipo, int con_sal,
 			  struct sesion *s)
 {
@@ -520,11 +526,23 @@ static int iniciar_sesion(struct sl_tpm *t, u8 tipo, int con_sal,
 		return rc;
 	e2b(&e, s->nonce_yo, TAM_NONCE);
 	if (con_sal) {
-		rc = sl_ecdh_p256(t->primaria_xy, pub, z);
+		/*
+		 * Solo con una EK comprobada con su certificado (sl_primaria). Se
+		 * carga para esta orden y se vacía enseguida.
+		 */
+		if (!t->ek_ok)
+			return SL_E_CADENA;
+		rc = cargar_ek(t);
 		if (rc)
 			return rc;
+		rc = sl_ecdh_p256(t->ek_xy, pub, z);
+		if (rc) {
+			sl_vaciar(t, t->ek);
+			t->ek = 0;
+			return rc;
+		}
 		/* sal = KDFe(Z, "SECRET", Qe.x, Qtpm.x) */
-		kdfe(z, "SECRET", pub, t->primaria_xy, sal);
+		kdfe(z, "SECRET", pub, t->ek_xy, sal);
 		e16(&e, 2 + 32 + 2 + 32);
 		e2b(&e, pub, 32);
 		e2b(&e, pub + 32, 32);
@@ -541,11 +559,15 @@ static int iniciar_sesion(struct sl_tpm *t, u8 tipo, int con_sal,
 	}
 	e16(&e, ALG_SHA256);
 
-	o.handles[0] = con_sal ? t->primaria : RH_NULL;
+	o.handles[0] = con_sal ? t->ek : RH_NULL;
 	o.handles[1] = RH_NULL;
 	o.params = p;
 	o.nparams = e.n;
 	rc = ejecutar(t, &o);
+	if (con_sal) {
+		sl_vaciar(t, t->ek);
+		t->ek = 0;
+	}
 	if (rc)
 		goto fin;
 	s->handle = o.h_salida;
@@ -631,11 +653,34 @@ static void nombre_de(const u8 *pa, size_t n, u8 nombre[34])
 	sl_sha256(pa, n, nombre + 2);
 }
 
-int sl_primaria(struct sl_tpm *t)
+/*
+ * EK ECC P-256, plantilla L-2 del perfil de credenciales de EK del TCG:
+ * fixedTPM, fixedParent, sensitiveDataOrigin, adminWithPolicy,
+ * restricted, decrypt; authPolicy = PolicySecret(endorsement); unique de
+ * 32 + 32 bytes a cero. Es la que certifica el índice 0x01C0000A.
+ */
+static const u8 plantilla_ek[] = {
+	0x00, 0x23, 0x00, 0x0b,
+	0x00, 0x03, 0x00, 0xb2,
+	0x00, 0x20,
+	0x83, 0x71, 0x97, 0x67, 0x44, 0x84, 0xb3, 0xf8,
+	0x1a, 0x90, 0xcc, 0x8d, 0x46, 0xa5, 0xd7, 0x24,
+	0xfd, 0x52, 0xd7, 0x6e, 0x06, 0x52, 0x0b, 0x64,
+	0xf2, 0xa1, 0xda, 0x1b, 0x33, 0x14, 0x69, 0xaa,
+	0x00, 0x06, 0x00, 0x80, 0x00, 0x43,
+	0x00, 0x10, 0x00, 0x03, 0x00, 0x10,
+	0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+/* Crea una primaria ECC P-256 en `jerarquia` con la plantilla `pl`. */
+static int crear_primaria(struct sl_tpm *t, u32 jerarquia, const u8 *pl, size_t npl,
+			  u32 *handle, u8 xy[64], u8 nombre[34])
 {
-	u8 p[128], pl[64];
+	u8 p[160];
 	struct esc e = { p, 0, sizeof(p), 0 };
-	struct esc ep = { pl, 0, sizeof(pl), 0 };
 	struct orden o = { .cc = CC_CREATE_PRIMARY, .nh = 1, .auth = AUTH_PW,
 			   .nh_salida = 1 };
 	struct lec l;
@@ -643,48 +688,216 @@ int sl_primaria(struct sl_tpm *t)
 	u16 npa;
 	int rc;
 
-	/* Plantilla tipo SRK: ECC P-256, AES-128-CFB, restringida, de descifrado. */
-	e16(&ep, ALG_ECC);
-	e16(&ep, ALG_SHA256);
-	e32(&ep, OBJ_FIXEDTPM | OBJ_FIXEDPARENT | OBJ_SENSITIVEDATAORIGIN |
-		 OBJ_USERWITHAUTH | OBJ_NODA | OBJ_RESTRICTED | OBJ_DECRYPT);
-	e16(&ep, 0);
-	e16(&ep, ALG_AES);
-	e16(&ep, 128);
-	e16(&ep, ALG_CFB);
-	e16(&ep, ALG_NULL);
-	e16(&ep, ECC_NIST_P256);
-	e16(&ep, ALG_NULL);
-	e16(&ep, 0);
-	e16(&ep, 0);
-
 	e16(&e, 4);			/* inSensitive: sin authValue ni datos */
 	e16(&e, 0);
 	e16(&e, 0);
-	e2b(&e, pl, (u16)ep.n);
+	e2b(&e, pl, (u16)npl);
 	e16(&e, 0);			/* outsideInfo */
 	e32(&e, 0);			/* creationPCR */
 
-	o.handles[0] = RH_OWNER;
+	o.handles[0] = jerarquia;
 	o.params = p;
 	o.nparams = e.n;
 	rc = ejecutar(t, &o);
 	if (rc)
 		return rc;
-	t->primaria = o.h_salida;
+	*handle = o.h_salida;
 	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
 	pa = l2b(&l, &npa);
 	if (l.mal) {
 		rc = -EPROTO;
 	} else {
-		rc = parse_publica_ecc(pa, npa, t->primaria_xy);
-		nombre_de(pa, npa, t->nombre_primaria);
+		rc = parse_publica_ecc(pa, npa, xy);
+		if (nombre)
+			nombre_de(pa, npa, nombre);
 	}
 	if (rc) {
-		sl_vaciar(t, t->primaria);
-		t->primaria = 0;
+		sl_vaciar(t, *handle);
+		*handle = 0;
 	}
 	return rc;
+}
+
+/* Lee un índice NV entero (con su propia autorización, vacía). */
+static int nv_leer_todo(struct sl_tpm *t, u32 indice, u8 *buf, size_t cap,
+			size_t *n)
+{
+	u8 p[8];
+	struct esc e;
+	struct orden o = { .cc = CC_NV_READ_PUBLIC, .nh = 1 };
+	struct lec l;
+	const u8 *d;
+	u16 tam, nd, trozo;
+	int rc;
+
+	o.handles[0] = indice;
+	rc = ejecutar(t, &o);
+	if (rc)
+		return rc;
+	/* TPM2B_NV_PUBLIC: tamaño, índice, nameAlg, atributos, authPolicy, dataSize */
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	l16(&l);
+	l32(&l);
+	l16(&l);
+	l32(&l);
+	l2b(&l, &nd);
+	tam = l16(&l);
+	if (l.mal || tam > cap)
+		return -EPROTO;
+	for (*n = 0; *n < tam; *n += nd) {
+		trozo = tam - *n > 512 ? 512 : tam - *n;
+		e = (struct esc){ p, 0, sizeof(p), 0 };
+		e16(&e, trozo);
+		e16(&e, (u16)*n);
+		o = (struct orden){ .cc = CC_NV_READ, .nh = 2, .auth = AUTH_PW };
+		o.handles[0] = indice;
+		o.handles[1] = indice;
+		o.params = p;
+		o.nparams = e.n;
+		rc = ejecutar(t, &o);
+		if (rc)
+			return rc;
+		l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+		d = l2b(&l, &nd);
+		if (l.mal || !nd || nd > trozo)
+			return -EPROTO;
+		memcpy(buf + *n, d, nd);
+	}
+	return 0;
+}
+
+/*
+ * Índices NV de la cadena que existen (GetCapability de handles), para no
+ * pedir los que no hay: el kernel registra cada respuesta de error.
+ */
+static int nv_cadena(struct sl_tpm *t, u32 indices[SL_MAX_CADENA])
+{
+	u8 p[12];
+	struct esc e = { p, 0, sizeof(p), 0 };
+	struct orden o = { .cc = CC_GET_CAPABILITY };
+	struct lec l;
+	u32 i, n, h;
+	int total = 0;
+
+	e32(&e, 1);			/* TPM_CAP_HANDLES */
+	e32(&e, SL_NV_CADENA);
+	e32(&e, SL_MAX_CADENA);
+	o.params = p;
+	o.nparams = e.n;
+	if (ejecutar(t, &o))
+		return 0;
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	l8(&l);				/* moreData */
+	if (l32(&l) != 1)		/* capability */
+		return 0;
+	n = l32(&l);
+	for (i = 0; i < n && !l.mal && total < SL_MAX_CADENA; i++) {
+		h = l32(&l);
+		if (!l.mal && h >= SL_NV_CADENA && h < SL_NV_CADENA + SL_MAX_CADENA)
+			indices[total++] = h;
+	}
+	return total;
+}
+
+/*
+ * Comprueba la EK recién creada. La primera vez, con su certificado: tiene que
+ * llevar a una raíz de confianza y ser de esta misma clave. Las demás, que el
+ * TPM da la misma EK que ya se comprobó.
+ */
+static int comprobar_ek(struct sl_tpm *t, const u8 xy[64])
+{
+	struct sl_der ek, cadena[SL_MAX_CADENA];
+	u32 indices[SL_MAX_CADENA];
+	u8 xy_cert[64];
+	size_t usado = 0, n;
+	int i, j, nindices, rc;
+
+	if (t->ek_ok)
+		return distintos(xy, t->ek_xy, 64) ? SL_E_EK_DISTINTA : 0;
+	if (nv_leer_todo(t, SL_NV_EK_CERT, t->certs, sizeof(t->certs), &n))
+		return SL_E_SIN_CERT;
+	ek = (struct sl_der){ t->certs, n };
+	usado = n;
+	nindices = nv_cadena(t, indices);
+	for (i = j = 0; j < nindices; j++) {
+		if (nv_leer_todo(t, indices[j], t->certs + usado,
+				 sizeof(t->certs) - usado, &n))
+			continue;
+		cadena[i++] = (struct sl_der){ t->certs + usado, n };
+		usado += n;
+	}
+	rc = sl_verificar_ek(&ek, cadena, i, xy_cert);
+	if (rc)
+		return SL_E_CADENA;
+	if (distintos(xy, xy_cert, 64))
+		return SL_E_EK_DISTINTA;
+	memcpy(t->ek_xy, xy_cert, 64);
+	t->ek_ok = 1;
+	return 0;
+}
+
+/* Carga la EK en t->ek y la comprueba (véase comprobar_ek). */
+static int cargar_ek(struct sl_tpm *t)
+{
+	u8 xy[64];
+	int rc;
+
+	rc = crear_primaria(t, RH_ENDORSEMENT, plantilla_ek, sizeof(plantilla_ek),
+			    &t->ek, xy, NULL);
+	if (!rc)
+		rc = comprobar_ek(t, xy);
+	if (rc) {
+		sl_vaciar(t, t->ek);
+		t->ek = 0;
+	}
+	return rc;
+}
+
+const char *sl_explicar(int rc)
+{
+	switch (rc) {
+	case SL_E_SIN_CERT:
+		return "el TPM no tiene certificado de su EK: no se puede comprobar que sea auténtico";
+	case SL_E_CADENA:
+		return "el certificado de la EK no es de un fabricante de TPM de confianza";
+	case SL_E_EK_DISTINTA:
+		return "la EK que da el TPM no es la de su certificado (¿hay algo interpuesto en el bus?)";
+	}
+	return NULL;
+}
+
+int sl_primaria(struct sl_tpm *t)
+{
+	/* Plantilla tipo SRK: ECC P-256, AES-128-CFB, restringida, de descifrado. */
+	static const u8 srk[] = {
+		0x00, 0x23, 0x00, 0x0b,			/* ECC, SHA-256 */
+		0x00, 0x03, 0x04, 0x72,			/* atributos */
+		0x00, 0x00,				/* authPolicy vacía */
+		0x00, 0x06, 0x00, 0x80, 0x00, 0x43,	/* AES-128-CFB */
+		0x00, 0x10, 0x00, 0x03, 0x00, 0x10,	/* sin esquema, P-256, sin KDF */
+		0x00, 0x00, 0x00, 0x00,			/* unique vacío */
+	};
+	u8 xy[64];
+	int rc;
+
+	/* La EK ocupa un hueco de objetos: solo se carga para abrir sesiones. */
+	rc = cargar_ek(t);
+	sl_vaciar(t, t->ek);
+	t->ek = 0;
+	if (!rc)
+		rc = crear_primaria(t, RH_OWNER, srk, sizeof(srk), &t->primaria, xy,
+				    t->nombre_primaria);
+	if (rc)
+		sl_soltar(t);
+	return rc;
+}
+
+void sl_soltar(struct sl_tpm *t)
+{
+	sl_vaciar(t, t->primaria);
+	sl_vaciar(t, t->ek);
+	t->primaria = 0;
+	t->ek = 0;
 }
 
 static int blob_valido(const struct sl_blob *b)
@@ -1206,8 +1419,7 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
 		s.handle = 0;		/* la última orden ha cerrado la sesión */
 fin:
 	sl_vaciar(t, s.handle);
-	sl_vaciar(t, t->primaria);
-	t->primaria = 0;
+	sl_soltar(t);
 	if (rc)
 		sl_borrar(secreto, SL_TAM_SECRETO);
 	return rc;
@@ -1234,7 +1446,10 @@ int sl_desprecintar(struct sl_tpm *t, const struct sl_pcrs *fase,
 	rc = sl_primaria(t);
 	if (rc)
 		return rc;
-	rc = cargar(t, o_pub, o_priv, &h, nombre);
+	/* La sesión, antes de cargar O y K: abrirla con sal ocupa un hueco más. */
+	rc = iniciar_sesion(t, SE_POLICY, 1, &s);
+	if (!rc)
+		rc = cargar(t, o_pub, o_priv, &h, nombre);
 	if (!rc)
 		rc = cargar(t, k_pub, k_priv, &hk, nombre_k);
 	if (rc)
@@ -1243,9 +1458,6 @@ int sl_desprecintar(struct sl_tpm *t, const struct sl_pcrs *fase,
 	sl_politica_local(fase, al->pcr, al->umbral, pol);
 	sl_sha256(pol, 32, resumen);
 	rc = verificar(t, hk, resumen, al->firma, ticket, &nticket);
-	if (rc)
-		goto fin;
-	rc = iniciar_sesion(t, SE_POLICY, 1, &s);
 	if (rc)
 		goto fin;
 	/*
@@ -1282,8 +1494,7 @@ fin:
 	sl_vaciar(t, s.handle);
 	sl_vaciar(t, hk);
 	sl_vaciar(t, h);
-	sl_vaciar(t, t->primaria);
-	t->primaria = 0;
+	sl_soltar(t);
 	return rc;
 }
 
@@ -1350,8 +1561,7 @@ int sl_convertir(struct sl_tpm *t, const struct sl_autoridad *a,
 	rc = firmar_k(t, hk, nombre_k, secreto, resumen, al->firma);
 fin:
 	sl_vaciar(t, hk);
-	sl_vaciar(t, t->primaria);
-	t->primaria = 0;
+	sl_soltar(t);
 	return rc;
 }
 
@@ -1373,7 +1583,7 @@ int sl_revocar(struct sl_tpm *t, const struct sl_autoridad *a,
 	if (objetivo > c + 4096)	/* un contador NV solo sube de uno en uno */
 		return -EINVAL;
 	if (c < objetivo) {
-		/* La sesión con sal necesita la primaria (ECDH contra ella). */
+		/* La sesión con sal necesita la EK comprobada (sl_primaria). */
 		rc = sl_primaria(t);
 		if (!rc)
 			rc = iniciar_sesion(t, SE_HMAC, 1, &s);
@@ -1382,8 +1592,7 @@ int sl_revocar(struct sl_tpm *t, const struct sl_autoridad *a,
 			c++;
 		}
 		sl_vaciar(t, s.handle);
-		sl_vaciar(t, t->primaria);
-		t->primaria = 0;
+		sl_soltar(t);
 	}
 	if (!rc)
 		rc = sl_contador(t, contador);
@@ -1464,8 +1673,7 @@ int sl_desenvolver(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 fin:
 	sl_vaciar(t, s.handle);
 	sl_vaciar(t, h);
-	sl_vaciar(t, t->primaria);
-	t->primaria = 0;
+	sl_soltar(t);
 	return rc;
 }
 

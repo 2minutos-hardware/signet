@@ -18,7 +18,13 @@ mkdir -p "$CLAVES" "$C" "$VM/compartido"
 [[ -f "$CLAVES/fundacion_ta.pem" ]] || { openssl genrsa -out "$CLAVES/fundacion_ta.pem" 2048 2>/dev/null; chmod 600 "$CLAVES/fundacion_ta.pem"; }
 [[ -f "$CLAVES/atacante_ta.pem" ]] || openssl genrsa -out "$CLAVES/atacante_ta.pem" 2048 2>/dev/null
 
-echo "== OP-TEE OS"
+echo "== OP-TEE OS (con el parche de Signet: semilla del generador con RNDRRS)"
+# Por defecto, OP-TEE siembra su generador en QEMU con el reloj del arranque,
+# que se repite de un arranque a otro (salían claves de dispositivo iguales).
+PARCHE="$VM/parches/optee_os-rndr.patch"
+if ! git -C "$F/optee_os" apply --reverse --check "$PARCHE" 2>/dev/null; then
+  git -C "$F/optee_os" apply "$PARCHE"
+fi
 make -s $J -C "$F/optee_os" O="$C/optee_os" CROSS_COMPILE=$X CROSS_COMPILE64=$X \
   PLATFORM=vexpress-qemu_armv8a CFG_ARM64_core=y CFG_USER_TA_TARGETS=ta_arm64 \
   CFG_ARM_GICV3=y CFG_TEE_CORE_LOG_LEVEL=2 TA_PUBLIC_KEY="$CLAVES/fundacion_ta.pem"

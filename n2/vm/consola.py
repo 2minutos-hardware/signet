@@ -29,7 +29,10 @@ RECHAZO_SHIM = re.compile(rb"Verification\s+failed|Security\s+Violation")
 
 
 def _swtpm(estado):
-    os.makedirs(os.path.join(estado, "tpm"), exist_ok=True)
+    # Un TPM nuevo sale «de fábrica»: EK P-256 con su certificado y el
+    # intermedio del fabricante de pruebas en NV (n2/fabricar_tpm.sh).
+    subprocess.run([os.path.join(os.path.dirname(VM), "fabricar_tpm.sh"),
+                    os.path.join(estado, "tpm")], check=True)
     sock = os.path.join(estado, "swtpm.sock")
     if os.path.exists(sock):
         os.unlink(sock)

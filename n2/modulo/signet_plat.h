@@ -51,4 +51,18 @@ int sl_transmitir(void *transporte, const u8 *cmd, size_t n, u8 *rsp,
 		  size_t cap, size_t *nrsp);
 void sl_borrar(void *p, size_t n);
 
+/* Un certificado X.509 en DER. */
+struct sl_der {
+	const u8 *p;
+	size_t n;
+};
+/*
+ * Comprueba que el certificado de la EK lleva, por los intermedios de
+ * `cadena` (en cualquier orden), a una de las raíces de fabricantes de TPM
+ * compiladas (signet_raices.h), y devuelve su clave ECC P-256 (x||y).
+ * 0 si vale; SL_E_CADENA (-EKEYREJECTED) si no.
+ */
+int sl_verificar_ek(const struct sl_der *ek, const struct sl_der *cadena,
+		    int ncadena, u8 xy[64]);
+
 #endif

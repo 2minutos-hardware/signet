@@ -232,5 +232,9 @@ Limitaciones conocidas: ver `LEEME.md`.
 4. Fase 3: hardware real (mini PC con fTPM para N2; placa ARM con arranque
    seguro, OP-TEE y audio I2S/SAI asignable al mundo seguro, como una NXP
    i.MX8M, para N1).
-5. Especificación v0.1 pública, nombre definitivo y búsqueda de socios.
-4. Especificación v0.1 pública, nombre definitivo y búsqueda de socios.
+5. **Especificación v0.1 (borrador) publicada** en `SPEC.md` (en inglés, CC
+   BY 4.0), con vectores de prueba. El 30-11-2026 se cerraron además dos
+   huecos de seguridad: N2 comprueba que el TPM es auténtico (EK con
+   certificado de un fabricante de confianza; véase `FASE2.md`) y N1 siembra
+   el generador de OP-TEE con RNDR (véase `n1/LEEME.md`). Siguiente: revisión
+   de seguridad y búsqueda de socios.

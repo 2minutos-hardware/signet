@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Plataforma del núcleo de .signet dentro del kernel. Véase signet_plat.h. */
+#include <linux/cred.h>
+#include <linux/key.h>
 #include <linux/random.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
@@ -10,9 +12,13 @@
 #include <crypto/aes.h>
 #include <crypto/ecdh.h>
 #include <crypto/kpp.h>
+#include <crypto/public_key.h>
 #include <crypto/sha2.h>
+#include <keys/asymmetric-type.h>
 
 #include "signet_plat.h"
+#include "signet_raices.h"
+#include "signet_tpm.h"
 
 void sl_sha256(const u8 *datos, size_t n, u8 salida[32])
 {
@@ -143,4 +149,97 @@ fin:
 void sl_borrar(void *p, size_t n)
 {
 	memzero_explicit(p, n);
+}
+
+/*
+ * Cadena de la EK con los anillos de claves del kernel, como haría
+ * «keyctl restrict_keyring ... key_or_keyring:<raíces>:chain»: un anillo con
+ * las raíces y otro, restringido, que solo admite certificados firmados por
+ * una raíz o por un certificado que ya esté en él. Si la EK entra, la cadena
+ * es buena. Los anillos no están enlazados a ningún otro y se revocan al final.
+ */
+static struct key *anillo_nuevo(const char *nombre)
+{
+	return keyring_alloc(nombre, GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
+			     current_cred(), KEY_POS_ALL | KEY_USR_VIEW,
+			     KEY_ALLOC_NOT_IN_QUOTA, NULL, NULL);
+}
+
+static key_ref_t anadir_cert(struct key *anillo, const struct sl_der *c)
+{
+	return key_create_or_update(make_key_ref(anillo, true), "asymmetric", NULL,
+				    c->p, c->n, KEY_POS_ALL | KEY_USR_VIEW,
+				    KEY_ALLOC_NOT_IN_QUOTA);
+}
+
+static void anillo_fuera(struct key *anillo)
+{
+	if (IS_ERR_OR_NULL(anillo))
+		return;
+	key_revoke(anillo);
+	key_put(anillo);
+}
+
+int sl_verificar_ek(const struct sl_der *ek, const struct sl_der *cadena,
+		    int ncadena, u8 xy[64])
+{
+	bool puesto[SL_MAX_CADENA] = { 0 };
+	const struct public_key *pk;
+	struct key *raices, *anillo = NULL;
+	char restriccion[48];
+	int i, pasada, rc;
+	key_ref_t r;
+
+	raices = anillo_nuevo(".signet_raices_tpm");
+	if (IS_ERR(raices))
+		return PTR_ERR(raices);
+	for (i = 0; i < ARRAY_SIZE(signet_raices); i++) {
+		r = anadir_cert(raices, &signet_raices[i]);
+		if (IS_ERR(r))
+			pr_warn("signet: raíz de TPM %d no válida (%ld)\n", i, PTR_ERR(r));
+		else
+			key_ref_put(r);
+	}
+	anillo = anillo_nuevo(".signet_ek");
+	if (IS_ERR(anillo)) {
+		rc = PTR_ERR(anillo);
+		goto fin;
+	}
+	snprintf(restriccion, sizeof(restriccion), "key_or_keyring:%d:chain",
+		 key_serial(raices));
+	rc = keyring_restrict(make_key_ref(anillo, true), "asymmetric", restriccion);
+	if (rc)
+		goto fin;
+	/* Intermedios en cualquier orden: cada pasada añade los que ya se pueden
+	 * comprobar con lo que hay. */
+	for (pasada = 0; pasada < ncadena && ncadena <= SL_MAX_CADENA; pasada++) {
+		for (i = 0; i < ncadena; i++) {
+			if (puesto[i])
+				continue;
+			r = anadir_cert(anillo, &cadena[i]);
+			if (!IS_ERR(r)) {
+				puesto[i] = true;
+				key_ref_put(r);
+			}
+		}
+	}
+	r = anadir_cert(anillo, ek);
+	if (IS_ERR(r)) {
+		rc = SL_E_CADENA;
+		goto fin;
+	}
+	pk = asymmetric_key_public_key(key_ref_to_ptr(r));
+	/* Clave ECC P-256 sin comprimir: 0x04 || x || y. */
+	if (pk && pk->pkey_algo && !strcmp(pk->pkey_algo, "ecdsa-nist-p256") &&
+	    pk->keylen == 65 && ((u8 *)pk->key)[0] == 0x04) {
+		memcpy(xy, (u8 *)pk->key + 1, 64);
+		rc = 0;
+	} else {
+		rc = SL_E_CADENA;
+	}
+	key_ref_put(r);
+fin:
+	anillo_fuera(anillo);
+	anillo_fuera(raices);
+	return rc;
 }

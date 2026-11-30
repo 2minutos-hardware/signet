@@ -11,12 +11,14 @@ actualización (UKI nueva) no hace perder las compras**, gracias a
 
 | Archivo | Papel |
 |---|---|
-| `n2/modulo/signet_tpm.c` | Núcleo TPM portable: órdenes TPM 2.0 serializadas a mano y sesiones propias con sal ECDH y cifrado de parámetros AES-128-CFB |
+| `n2/modulo/signet_tpm.c` | Núcleo TPM portable: órdenes TPM 2.0 serializadas a mano y sesiones propias con sal ECDH contra la EK (comprobada con su certificado) y cifrado de parámetros AES-128-CFB |
 | `n2/modulo/signet_marca.c` | Marca de agua en aritmética entera, con la misma secuencia que `signet/marca.py` |
 | `n2/modulo/signet_mod.c` | El driver: `/dev/signet`, `ioctl`, AES-256-GCM por trama y salida directa a ALSA |
-| `n2/modulo/signet_plat_kernel.c` | SHA-256, HMAC y AES de `lib/crypto`, ECDH con kpp y `tpm_transmit_cmd` |
+| `n2/modulo/signet_plat_kernel.c` | SHA-256, HMAC y AES de `lib/crypto`, ECDH con kpp, `tpm_transmit_cmd` y la cadena del certificado de la EK con los anillos de claves del kernel |
 | `n2/modulo/signet_uapi.h`, `signet_config.h` | Interfaz con el espacio de usuario; PCR y formato de reglas fijos |
 | `n2/modulo/generar_autoridad.py` | Genera `signet_autoridad.h`: la clave pública de la autoridad, compilada en el módulo |
+| `n2/modulo/generar_raices.py` | Genera `signet_raices.h`: las raíces de los fabricantes de TPM de confianza, compiladas en el módulo |
+| `n2/fabricar_tpm.sh` | «Fabrica» un swtpm como un fabricante real: EK P-256 con certificado en NV `0x01C0000A` e intermedio en `0x01C00100`, firmados por la CA de pruebas de `n2/vm/claves/fabricante_tpm/` |
 | `n2/arranque/signet_arranque.c` | Lo que hace el initramfs (C estático): marca `enter-initrd`; carga S con la aprobación local de esta UKI (o aprovisiona); convierte las aprobaciones nuevas de la autoridad; aplica la revocación; y cierra siempre la fase. Con el sistema arrancado, `convertir` aprueba una UKI antes de reiniciar con ella |
 | `n2/firmar_estado.py` | La autoridad: aprueba UKI (su PCR 11 en `enter-initrd`, calculado con `systemd-measure`, y un número de versión) y revoca versiones antiguas. Aprobaciones y revocaciones son genéricas, iguales para todos los dispositivos |
 | `n2/pruebas/` | El mismo núcleo en espacio de usuario (OpenSSL y socket a swtpm o `/dev/tpmrm0`) y `prueba_nucleo.sh` |
@@ -41,7 +43,11 @@ contador. `demo.sh` (N3) sigue pasando entero.
 - si se rebaja el nivel mínimo en las reglas, el TPM no abre la licencia
   (`0x084`);
 - la marca hecha en C la detecta Python tras la grabación simulada (z ≈ 120
-  frente a ≈ 5).
+  frente a ≈ 5);
+- un TPM sin certificado de la EK, uno certificado por un fabricante que no
+  está entre las raíces y uno con alguien interpuesto en el bus que cambia la
+  EK por una clave suya se rechazan, cada uno con su motivo; el mismo TPM sin
+  nadie en medio aprovisiona.
 
 Lo que esta prueba **no** cubre, porque es código del kernel: ECDH con kpp,
 `tpm_transmit_cmd`, la salida ALSA, AES-GCM con la API crypto y el lockdown.
@@ -64,13 +70,13 @@ espacio de usuario.
      kernel de Ubuntu (7.3.0-11) trae `CONFIG_TCG_TPM2_HMAC` desactivado, y
      además las sesiones del kernel no sirven para desprecintar con política
      PCR. Las propias funcionan con cualquier kernel de distribución.
-   - Todas son sesiones con sal (ECDH P-256 contra la primaria) y cifrado de
-     parámetros. S viaja cifrado al crear D y el objeto sellado. Las
+   - Todas son sesiones con sal (ECDH P-256 contra la EK del TPM) y cifrado
+     de parámetros. S viaja cifrado al crear D y el objeto sellado. Las
      respuestas de Unseal y RSA_Decrypt, es decir, S y la clave de la canción,
      viajan cifradas. D se autoriza con un HMAC sobre S, que nunca va en claro.
-   - Se comprueba el HMAC de cada respuesta. Limitación: no se verifica que
-     la primaria sea auténtica, así que un atacante **activo** en el bus
-     podría suplantarla. Contra el espionaje pasivo sí protege.
+   - Se comprueba el HMAC de cada respuesta, y la EK se comprueba con su
+     certificado (véase «Autenticidad del TPM»), así que tampoco un atacante
+     **activo** en el bus puede suplantar al TPM.
 2. **La clave de la canción no sale nunca del kernel.** El reproductor solo
    envía el archivo cifrado (cabecera, licencia y tramas). El módulo devuelve
    como mucho un estado («sonando», «rechazado» y el motivo). Ningún `ioctl`,
@@ -145,6 +151,62 @@ El secreto S y la clave D siguen igual.
   el dispositivo abierto y el módulo no puede abrirlo a la vez. En la VM no
   hay PipeWire. Para escritorios habría que integrarlo en el driver o en el
   servidor de sonido.
+
+## Autenticidad del TPM (EK con certificado)
+
+Antes, la sal de las sesiones iba cifrada para la clave primaria que devolvía
+el TPM, sin comprobar de dónde salía. Alguien interpuesto en el bus podía
+contestar con una clave suya, descifrar la sal y, con ella, S al desprecintar.
+Ahora:
+
+1. El módulo crea la EK ECC P-256 con la plantilla estándar del TCG (L-2) en
+   la jerarquía de endorsement.
+2. Lee su certificado del índice NV `0x01C0000A` y los intermedios que haya
+   desde `0x01C00100` (así lo guarda, por ejemplo, Pluton: EK, intermedio del
+   dispositivo en NV, y por encima el intermedio de AMD y la raíz de
+   Microsoft, que no están en el TPM).
+3. Comprueba la cadena hasta una raíz compilada en el módulo
+   (`signet_raices.h`) con el analizador X.509 del kernel: un anillo de claves
+   con las raíces y otro restringido con `key_or_keyring:<raíces>:chain`, como
+   haría `keyctl restrict_keyring`. Si el certificado de la EK entra, la
+   cadena es buena.
+4. Exige que la clave del certificado sea la EK que ha dado el TPM.
+
+La sal va siempre para esa EK; en cada sesión el módulo la vuelve a crear y
+comprueba que es la misma. Se carga solo para abrir la sesión y se vacía
+enseguida, porque el TPM tiene tres huecos para objetos y desprecintar ya usa
+la primaria, O y K. Un atacante no puede poner su clave (no coincide con el
+certificado) ni usar otro TPM auténtico suyo: la EK es restringida y un TPM
+no hace ECDH con ella a petición, así que no hay forma de sacar la sal.
+
+El módulo guarda la EK comprobada para el resto del arranque (la primera vez
+es en el initramfs). Sin certificado, con una cadena que no llega a una raíz
+o con una EK distinta, se niega con un motivo claro.
+
+- **ECDSA en el initramfs:** las cadenas de EK suelen ir firmadas con ECDSA,
+  que en Ubuntu es un módulo (`ecdsa_generic`). El kernel lo pide solo con
+  modprobe, pero un initramfs que carga módulos con `insmod`, como el de la
+  VM, tiene que incluirlo antes de `signet.ko` (también va declarado con
+  `MODULE_SOFTDEP`). Sin él, la cadena no se puede comprobar y el módulo no
+  aprovisiona.
+- **Intermedios en NV:** el módulo pregunta al TPM qué índices hay a partir
+  de `0x01C00100` (GetCapability) y lee solo esos, hasta cuatro.
+- **Raíces:** en las pruebas, la del fabricante de pruebas. En un equipo real
+  serían las de Infineon, Nuvoton, STMicroelectronics, Intel, AMD,
+  Microsoft (Pluton)… Es una decisión de quien compila el módulo.
+- **swtpm:** `swtpm_setup` solo certifica una EK RSA y una ECC P-384
+  (`0x01C00016`), no la P-256 estándar. `n2/fabricar_tpm.sh` hace lo que haría
+  la fábrica: crea la EK P-256, pide su certificado a `swtpm_localca` con
+  nuestra CA y lo escribe en `0x01C0000A` con la jerarquía de plataforma,
+  junto con el intermedio en `0x01C00100`.
+- **Este portátil (Pluton):** tiene la EK P-256 certificada en `0x01C0000A` y
+  el intermedio del dispositivo en `0x01C00100`; el analizador del kernel
+  acepta los dos. Para comprobar la cadena entera harían falta el intermedio
+  de AMD y la raíz de Microsoft, que no van en el TPM.
+- **Falta:** las lecturas de PCR y del contador aún no van por sesiones
+  autenticadas. Un atacante activo podría hacer que el módulo se saltara una
+  revocación o se equivocara al comprobar las medidas, aunque no sacaría S
+  ni claves, porque el TPM aplica los valores reales en las políticas.
 
 ## Interfaz del módulo
 
@@ -302,11 +364,13 @@ Corrección, en el diseño y no solo en la VM:
    exigirlo en la línea de órdenes.
 5. Cambios del PCR 7 (actualizaciones de `dbx`): volver a sellar solo O, con
    la misma S, con el PCR 7 previsto a partir de las variables EFI firmadas.
-6. Verificar la autenticidad de la clave primaria (EK o nombre conocido) para
-   resistir a un atacante activo en el bus.
-7. Comprobar el generador de números aleatorios de OP-TEE en QEMU: dos
-   aprovisionamientos de N1 desde cero dieron el mismo ID de dispositivo y un
-   tercero, otro. En hardware real hace falta un generador de verdad.
+6. ~~Verificar la autenticidad de la clave primaria~~: hecho, con la EK y su
+   certificado (véase «Autenticidad del TPM»). Falta leer los PCR y el
+   contador con sesiones autenticadas, y aceptar el certificado desde disco
+   en los TPM de firmware que no lo guardan en NV.
+7. ~~Generador de números aleatorios de OP-TEE en QEMU~~: hecho (véase
+   `n1/LEEME.md`). OP-TEE se sembraba con el reloj del arranque; ahora, con
+   RNDRRS.
 8. FLAC con cifrado selectivo; llave personal y emparejamiento.
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)

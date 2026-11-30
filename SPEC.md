@@ -1,0 +1,474 @@
+# Signet specification, version 0.1 (draft)
+
+**Status:** draft for discussion, 30 November 2026. It describes what the
+research prototype in this repository implements, so that others can review
+it, implement it and say where it is wrong. Nothing here has been
+security-reviewed yet. Formats will change before 1.0.
+
+**Licence:** CC BY 4.0 (see `LICENSE-docs`). The reference code is GPL-2.0.
+
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Integers
+are big-endian unless stated otherwise. `H(x)` is SHA-256. `||` is
+concatenation. Field names in the file header are normative as written: in
+v0.1 they are in Spanish, as in the prototype.
+
+## Contents
+
+1. [Goals and threat model](#1-goals-and-threat-model)
+2. [Roles](#2-roles)
+3. [Security levels](#3-security-levels)
+4. [The `.signet` file](#4-the-signet-file)
+5. [Rules record (SGR1)](#5-rules-record-sgr1)
+6. [Device key, device ID and licence](#6-device-key-device-id-and-licence)
+7. [Audio frames](#7-audio-frames)
+8. [Watermark](#8-watermark)
+9. [Player requirements (all levels)](#9-player-requirements-all-levels)
+10. [Level N2 profile: TPM and measured boot](#10-level-n2-profile-tpm-and-measured-boot)
+11. [Level N1 profile: TEE](#11-level-n1-profile-tee)
+12. [Security considerations](#12-security-considerations)
+13. [Not yet specified](#13-not-yet-specified)
+14. [Test vectors](#14-test-vectors)
+
+## 1. Goals and threat model
+
+Signet is a format for *owned* music: bought once, played offline on the
+buyer's devices with no account, hard to share as a file, and traceable when
+it leaks.
+
+- **Protected against:** copying the file or any key file to another device;
+  modified files, frames or rules; a modified player, kernel module or trusted
+  application; reading the song key or the decrypted audio from the operating
+  system (at N2 and N1); an unapproved or rolled-back boot image (N2); a
+  passive or active attacker on the bus between CPU and TPM (N2).
+- **Not protected against:** recording what comes out of the speakers. That
+  is unavoidable, so every device marks its output (section 8) and a leak can
+  be traced to the device that played it. Invasive physical attacks on the
+  TPM or SoC are out of scope.
+- **Principle:** security rests on keys held in hardware the user already
+  has (a TPM 2.0 or a TrustZone TEE), never on secret algorithms. Everything
+  in this document is public.
+
+## 2. Roles
+
+| Role | Holds | Does |
+|---|---|---|
+| **Label** | the content key of each song; an Ed25519 signing key | encrypts each song once; signs every file it publishes |
+| **Store** | access to the label's content keys (in an HSM) | adds a licence for the buyer's device |
+| **Device** | a device key that never leaves its TPM or TEE | plays licences sealed to it, at its security level |
+| **Foundation** | the signing key for the player code | signs the N2 kernel module and boot images (as a Secure Boot MOK) and the N1 trusted application |
+| **Authority** (N2) | an RSA-2048 signing key | approves boot images and revokes old ones; usually the operating-system distribution |
+| **TPM manufacturer** (N2) | a certificate authority | certifies each TPM's endorsement key (EK) at the factory |
+
+## 3. Security levels
+
+| Level | Where the song key and the decrypted audio live | Code |
+|---|---|---|
+| **N1** | inside a Trusted Execution Environment, with the audio output owned by the secure world | `2` |
+| **N2** | inside an operating-system kernel, with a TPM 2.0, Secure Boot, kernel lockdown (`confidentiality`) and a measured, approved boot image | `1` |
+| **N3** | in a user-space process with a TPM (demonstration only) | `0` |
+
+A release states a minimum level (section 5). A player MUST refuse a licence
+whose minimum level is higher than its own.
+
+## 4. The `.signet` file
+
+A `.signet` file contains data only, never executable code.
+
+```
+magic           8 bytes   "SIGNET" 0x00 0x01
+header_len      u32
+header          header_len bytes, UTF-8 JSON (4.1)
+frame_count     u32
+frame_count times:
+  frame_len     u32
+  frame         frame_len bytes (section 7)
+sig_len         u16
+signature       sig_len bytes: Ed25519 signature by the label over
+                H(everything from magic to the last frame, inclusive)
+```
+
+The JSON header MUST be serialised with sorted keys and without ASCII
+escaping (`json.dumps(..., ensure_ascii=False, sort_keys=True)` in the
+reference code), although readers only need the exact bytes, which the
+signature covers.
+
+### 4.1 Header
+
+```json
+{
+  "formato": "signet",
+  "version": "0.2",
+  "audio": {
+    "codec": "pcm_s16le",
+    "frecuencia": 44100,
+    "canales": 2,
+    "muestras_por_trama": 4410,
+    "muestras": 529200
+  },
+  "metadatos": { "titulo": "…", "artista": "…" },
+  "reglas": { "nivel_minimo": "N2", "transferible": false, "bluetooth": true },
+  "licencia": {
+    "dispositivo": "6006d2ee040edd70",
+    "esquema": "RSA-OAEP-SHA256 con etiqueta = reglas (TPM 2.0)",
+    "clave_envuelta": "<base64>"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | the header version written by the reference code; v0.1 of this document describes header version `"0.2"` |
+| `audio.codec` | `pcm_s16le` only in v0.1: signed 16-bit little-endian PCM, channels interleaved |
+| `audio.frecuencia` | sample rate in Hz, 8000 to 192000 |
+| `audio.canales` | 1 to 8 |
+| `audio.muestras_por_trama` | samples per channel in each frame (the last one may be shorter) |
+| `audio.muestras` | total samples per channel |
+| `reglas.nivel_minimo` | `"N3"`, `"N2"` or `"N1"` |
+| `reglas.transferible` | reserved for lending and resale (not implemented) |
+| `reglas.bluetooth` | whether the release may play over Bluetooth outputs |
+| `licencia.dispositivo` | the device ID (6.2) the licence is for |
+| `licencia.clave_envuelta` | the wrapped content key (6.3), base64 |
+
+The label signs the whole file, licence included, so the store signs on the
+label's behalf (or holds a label-delegated key). Players MUST verify the
+signature with the label's public key before playing and MUST refuse a file
+whose signature does not verify. How players obtain and trust label keys is
+not specified in v0.1 (section 13).
+
+## 5. Rules record (SGR1)
+
+The rules that a secure player enforces are a fixed 24-byte record derived
+from the header. It is not stored in the file: the player rebuilds it.
+
+```
+offset size field
+0      4    magic "SGR1"
+4      1    record version = 1
+5      1    minimum level: 0 = N3, 1 = N2, 2 = N1
+6      1    flags: bit 0 = transferable, bit 1 = Bluetooth allowed
+7      1    channels
+8      4    sample rate (Hz)
+12     4    samples per channel per frame
+16     4    frame count
+20     4    reserved, 0
+```
+
+The rules are bound to the licence through the OAEP label (6.3). Changing
+any rule, for example lowering the minimum level, changes the label, and the
+device's TPM or TEE then refuses to unwrap the licence. A secure player MUST
+refuse a record with an unknown magic or version, a level above 2, or values
+outside the ranges in 4.1.
+
+## 6. Device key, device ID and licence
+
+### 6.1 Device key
+
+Each device has an **RSA-2048 decryption key with e = 65537**, generated
+inside its TPM (N2, N3) or TEE (N1). The private part MUST NOT leave that
+hardware in clear. At N2 its use is also authorised by a secret that only the
+kernel holds (10.4).
+
+### 6.2 Device ID
+
+`ID = lowercase hex of the first 8 bytes of H(DER SubjectPublicKeyInfo of the
+device public key)`: 16 characters. It names the device in licences and in
+the watermark.
+
+### 6.3 Licence
+
+```
+content_key  32 random bytes chosen by the label, one per song
+rules        the SGR1 record (section 5) for this file
+oaep_label   lowercase hex of the first 16 bytes of H(rules), followed by
+             one 0x00 byte (33 bytes; TPMs require the terminating zero)
+licence      RSA-OAEP(device public key, content_key,
+                      hash = SHA-256, MGF1 with SHA-256, label = oaep_label)
+```
+
+The song's audio is encrypted once. Selling it to another device only adds
+another licence; the frames do not change.
+
+## 7. Audio frames
+
+Each frame is `nonce (12 bytes) || AES-256-GCM ciphertext || tag (16 bytes)`:
+
+- key: `content_key`;
+- nonce: 12 random bytes, unique per frame;
+- additional authenticated data: the frame index as u32, starting at 0;
+- plaintext: `muestras_por_trama` samples per channel of interleaved
+  `pcm_s16le` (the last frame may be shorter).
+
+A player MUST decrypt frames in order and MUST stop at the first frame that
+fails authentication, so frames cannot be modified, dropped or reordered.
+
+## 8. Watermark
+
+Before the audio leaves the secure environment, the player adds a
+spread-spectrum mark derived from its device ID.
+
+**Sequence (normative).** Sample `i` (counted per channel position, from the
+start of the song) gets the chip `c(i) = +1` if bit `i mod 256` of
+`H("marca" || ID || u32(floor(i / 256)))` is 1, and `−1` otherwise. `ID` is the
+16 ASCII characters of 6.2, and bits are taken most significant first.
+
+**Embedding (informative in v0.1).** Every channel of sample `i` gets
+`a(i) · c(i)` added, saturating at the 16-bit limits, where `a(i)` follows the
+loudness of the music: the reference player uses
+`a = mean(|mono|) over the last 1024 samples × 0.004 + 10` (in 16-bit units),
+roughly 43 dB below the music.
+
+**Detection (informative).** Correlate the derivative of the recording with
+the derivative of each candidate's sequence over a range of offsets. The
+reference detector reports `z ≈ 320` on the speaker output, `z ≈ 120` after a
+simulated analogue re-recording and `z ≈ 4` on unmarked audio. A commercial
+deployment needs a psychoacoustic model and robustness to lossy compression
+and resampling (section 13).
+
+## 9. Player requirements (all levels)
+
+A conforming player:
+
+1. MUST verify the file signature (section 4) and refuse files it cannot
+   verify.
+2. MUST rebuild the rules record from the header (section 5) and refuse
+   releases whose minimum level is above its own.
+3. MUST unwrap the licence and decrypt frames only inside its secure
+   environment (TPM plus kernel at N2, TEE at N1). At N2 and N1, the content
+   key and the decrypted audio MUST NOT be exposed to the operating system or
+   to user space; the interface towards applications returns at most a
+   status, such as "playing" or "refused".
+4. MUST apply the watermark (section 8) before any output.
+5. MUST only send audio to outputs it can vouch for, and MUST NOT send it to
+   virtual or loopback devices. The N2 reference module only allows the ALSA
+   drivers `HDA-Intel` and `USB-Audio`. Bluetooth outputs, which the rules
+   may allow (`bluetooth`), are not supported yet.
+
+## 10. Level N2 profile: TPM and measured boot
+
+### 10.1 Platform requirements
+
+- TPM 2.0 with an active SHA-256 PCR bank.
+- An **ECC NIST P-256 endorsement key** created with the TCG EK Credential
+  Profile low-range template L-2 (section 10.3), with its certificate in NV
+  index `0x01C0000A`. Any intermediate CA certificates that the TPM holds are
+  read from `0x01C00100` onwards, one per index (this is how Microsoft Pluton
+  stores its chain, for example).
+- UEFI Secure Boot enabled. In the reference setup, shim loads a Unified
+  Kernel Image (UKI) signed by the foundation, whose key is enrolled as a MOK.
+- The UKI is built with `systemd-stub`, which measures its sections into
+  PCR 11.
+- The kernel runs with lockdown in `confidentiality` mode. In any other mode
+  the module declares itself N3.
+- The Signet kernel module, signed by the foundation, is loaded from the
+  initramfs before anything else runs.
+
+### 10.2 Boot phases
+
+The initramfs helper extends PCR 11 with `H("enter-initrd")` before using
+the module, and with `H("leave-initrd")` when it has finished (the same
+events that systemd uses). Between those two events the device secret S can
+be unsealed; after `leave-initrd` it no longer can, until the next boot.
+
+If PCR 7, 11 or 14 reads as all zeros at that point, the firmware did not
+measure the boot. The module MUST then refuse to provision or unseal, and
+the boot SHOULD be retried.
+
+### 10.3 Authenticating the TPM
+
+All TPM commands that carry a secret (S, the content key) use sessions that
+are salted, HMAC-authenticated and parameter-encrypted (AES-128-CFB). The
+salt is encrypted to the **EK**, never to a key whose origin is unknown.
+
+Before opening the first salted session, the module:
+
+1. creates the EK with `TPM2_CreatePrimary` in the endorsement hierarchy,
+   with this template: type ECC, nameAlg SHA-256, attributes `0x000300B2`
+   (fixedTPM, fixedParent, sensitiveDataOrigin, adminWithPolicy, restricted,
+   decrypt), authPolicy
+   `837197674484B3F81A90CC8D46A5D724FD52D76E06520B64F2A1DA1B331469AA`,
+   symmetric AES-128-CFB, scheme NULL, curve NIST P-256, KDF NULL, and a
+   unique field of 32 + 32 zero bytes;
+2. reads the EK certificate from `0x01C0000A` and the intermediates that
+   `TPM2_GetCapability(TPM_CAP_HANDLES)` lists from `0x01C00100` onwards (up
+   to four), with `TPM2_NV_Read` and the index's empty authorisation;
+3. verifies the chain up to one of the **TPM manufacturer roots compiled into
+   the module**. The reference module uses the kernel's X.509 parser and a
+   keyring restricted with `key_or_keyring:<roots>:chain`;
+4. checks that the certified key is P-256 and equals the EK the TPM
+   returned.
+
+From then on, every salted session reloads the EK and checks that it is the
+same key before using it. If there is no certificate, the chain does not
+verify, or the keys differ, the module refuses to work. An attacker on the
+bus cannot substitute a key of their own, and cannot use another genuine
+TPM to decrypt the salt either: an EK is a restricted decryption key, and a
+TPM does not perform ECDH with it on request.
+
+### 10.4 Objects
+
+| Object | Definition |
+|---|---|
+| **S** | 32 random bytes generated by the module at provisioning; the last bit is forced to 1 (TPMs strip trailing zeros from authorisation values). Lives only in kernel memory and inside O. |
+| **P** | the storage primary: ECC P-256 in the owner hierarchy, restricted decryption, AES-128-CFB, attributes `0x00030472`, empty auth and policy. Deterministic, recreated on every use. |
+| **D** | device key: RSA-2048 decryption key, attributes fixedTPM, fixedParent, sensitiveDataOrigin, userWithAuth, noDA, decrypt; authValue = S. |
+| **K** | device signing key: RSA-2048, RSASSA-SHA256, authValue = S. Signs local approvals (10.5). |
+| **C** | revocation counter: NV index `0x0181A110`, type counter, attributes authWrite, ownerRead, noDA, authValue = S. Its value right after provisioning is the **base**. |
+| **O** | a sealed data object under P containing `S || u64(base)`, attributes fixedTPM, fixedParent, noDA, with authPolicy = `PolicyAuthorize(K, policyRef empty)` then `PolicyPCR(SHA-256: 7, 14)` at their values at provisioning time. |
+
+The public and private blobs of D, K and O are stored on disk in the
+device's directory. They are encrypted by the TPM and useless without it.
+
+PCR 7 records the Secure Boot state and keys. PCR 14 records shim's MOK list.
+Both are fixed for the life of a provisioning (re-sealing after `dbx`
+updates is in section 13). The kernel, initramfs and command line are not
+pinned directly: the boot image is pinned through PCR 11 and approvals.
+
+### 10.5 Approvals and revocation
+
+The authority approves boot images, not devices. Every message it signs is
+`RSASSA-PKCS1-v1_5-SHA256` with its RSA-2048 key (e = 65537), over the
+hash of the message given below. Its public key is compiled into the module.
+
+**Generic approval, SGA1 (296 bytes), from the authority:**
+
+```
+"SGA1" || pcr11 (32) || version u32 || signature (256)
+message = "signet-aprobacion" || pcr11 || version
+```
+
+`pcr11` is the value PCR 11 will have after `enter-initrd` when booting that
+UKI, which can be predicted with `systemd-measure`. Versions increase with
+each release.
+
+**Local approval, SGL1 (300 bytes), made by each device:**
+
+```
+"SGL1" || pcr11 (32) || threshold u64 || signature by K (256)
+approved policy  A = PolicyPCR(SHA-256: 11, H(pcr11))
+                     then PolicyNV(C, operand = u64(threshold), offset 0,
+                                   operation UNSIGNED_LE)
+K signs          H(A)            (the aHash of PolicyAuthorize with an empty policyRef)
+threshold        = base + version
+```
+
+With S loaded, the module checks a generic approval's signature
+(`TPM2_VerifySignature` on the authority key loaded with
+`TPM2_LoadExternal`) and converts it into a local one. This happens in the
+initramfs for approvals that arrive with an update, or on the running system
+before rebooting into a new UKI. To unseal S, the module builds the policy
+session from the actual state: `PolicyPCR(11)`, `PolicyNV(C ≤ threshold)`,
+`PolicyAuthorize` with the ticket for K's signature, then `PolicyPCR(7, 14)`.
+It then calls `TPM2_Unseal` with the response encrypted.
+
+**Revocation, SGV1 (264 bytes), from the authority:**
+
+```
+"SGV1" || until u32 || signature (256)
+message = "signet-revocacion" || until
+```
+
+It revokes every version below `until`. The module MUST only apply it from a
+boot whose approval has version ≥ `until`, and applies it by incrementing C
+up to `base + until` (C never goes down). Local approvals with a lower
+threshold then fail `PolicyNV`. NV counters are monotonic even if deleted and
+re-created, so rolling back is impossible.
+
+The module never signs the post-`leave-initrd` state. Approving it would
+reopen S to anything that runs after the initramfs.
+
+### 10.6 Kernel module interface (informative)
+
+The reference module exposes `/dev/signet` with these ioctls:
+
+- `ESTADO`: level, whether S is loaded, phase, measurement state, device ID
+  and a reason string;
+- `ENTRAR`: extend `enter-initrd`;
+- `APROVISIONAR`: create C, D, K and O and return their encrypted blobs;
+- `CARGAR`: unseal S with a local approval;
+- `CONVERTIR`: generic approval to local approval;
+- `REVOCAR`: apply an SGV1 record;
+- `CERRAR`: extend `leave-initrd`;
+- `ABRIR`: D's blobs, the licence, the rules and the ALSA output.
+
+After `ABRIR`, encrypted frames are written with `write()` and played
+directly by the kernel through ALSA. No ioctl returns S, the content key or
+decrypted audio.
+
+## 11. Level N1 profile: TEE
+
+- The player is a trusted application (TA) for a GlobalPlatform TEE (the
+  reference uses OP-TEE), signed by the foundation. The TEE MUST refuse TAs
+  signed with any other key.
+- The device key (6.1) is generated inside the TA and kept in the TEE's
+  secure storage, which is bound to the chip. Only its modulus is exported.
+- The TEE's random number generator MUST be seeded from a hardware entropy
+  source: the Arm RNDR instruction (FEAT_RNG), an SMCCC TRNG or a SoC TRNG.
+  OP-TEE's fallback seed on platforms without one is a boot timestamp, which
+  can repeat between boots and produce the same device key twice. The
+  reference build refuses to boot without FEAT_RNG.
+- The audio output MUST belong to the secure world, for example an I2S/SAI
+  controller assigned to the secure world through the TrustZone protection
+  controller, followed by the DAC. The reference runs in QEMU and uses the
+  secure UART as a stand-in.
+- The normal world only passes encrypted frames and receives status codes.
+
+## 12. Security considerations
+
+- **The analogue hole** cannot be closed, so the design makes copying
+  traceable rather than impossible. The watermark in v0.1 is a demonstration
+  and is not yet robust (section 13).
+- **A compromised authority key** allows booting any image with access to S
+  on every N2 device. Authorities SHOULD keep this key in an HSM, as
+  distributions do for their Secure Boot keys.
+- **Trusted TPM roots** decide which TPMs are accepted at N2. They are a
+  policy choice by whoever builds the module. Including a test root in a
+  production build would let any emulator pass as a TPM.
+- **Responses not yet authenticated.** At N2, reads of PCRs and of the
+  counter C are not yet made through authenticated sessions. An active bus
+  attacker could make the module skip a revocation step or misjudge the
+  measurement check. Neither reveals S or a content key, because the TPM
+  enforces the actual values in the policies, but both should be closed by
+  reading through EK-salted HMAC sessions (section 13).
+- **Denial of service** is always possible: deleting the blobs or the
+  counter locks the device, which then needs re-provisioning. Recovering
+  purchases after that requires the personal key (section 13).
+- Everything has been tested in emulators only (QEMU, OVMF, swtpm, OP-TEE).
+
+## 13. Not yet specified
+
+- FLAC with selective encryption, and other codecs.
+- A personal key with device pairing, so purchases survive the loss of a
+  device, and the lending and resale protocol (`transferible`).
+- Distribution and revocation of label keys and of device keys.
+- Making revoked UKIs unbootable (SBAT or `dbx`), not only unable to unseal S.
+- Re-sealing O when PCR 7 changes for a legitimate reason (`dbx` updates).
+- Authenticated reads of PCRs and of the counter (section 12).
+- Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
+  its certificate from disk, and shipping known vendor intermediates.
+- Watermark robustness to lossy compression, resampling and collusion, and a
+  psychoacoustic model.
+- A secure audio path for N1 on real hardware, and Bluetooth at N2.
+
+## 14. Test vectors
+
+Rules record for N2, 2 channels, 44100 Hz, 4410 samples per frame, 100
+frames, Bluetooth allowed, not transferable:
+
+```
+53475231 01 01 02 02 0000ac44 0000113a 00000064 00000000
+oaep_label = "e5177c498d33a15655a17362573d0d42" || 0x00
+```
+
+Watermark sequence for `ID = "0123456789abcdef"`: block 0 is
+`H("marca0123456789abcdef" || 00000000)`, which starts `77af6c67…`. So the
+first eight chips are `−1 +1 +1 +1 −1 +1 +1 +1`.
+
+Phase events: `H("enter-initrd")` =
+`51e6b92f405d1f98d96e3de343d61d420ad6923b25de21d766f9298192f14fed`.
+
+Message hashes signed by the authority:
+
+- Approval with `pcr11` = 32 zero bytes and version 1:
+  `8e89b5d84ce12ae02ea4557056964c1a63eed3df5232791d4c94f799d63d26eb`.
+- Revocation `until` = 2:
+  `0e0868eda03a525120c7b7c2cacbdd75b11e31d5f231db2ba65d41f64ca65329`.

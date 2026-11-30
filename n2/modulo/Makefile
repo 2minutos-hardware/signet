@@ -6,12 +6,20 @@ else
 KDIR ?= /lib/modules/$(shell uname -r)/build
 # Clave de la autoridad que firma los estados de arranque (la distribución).
 AUTORIDAD ?= $(CURDIR)/../vm/claves/autoridad.pem
+# Raíces de los fabricantes de TPM de confianza (por defecto, el de pruebas).
+RAICES ?= $(CURDIR)/../vm/claves/fabricante_tpm/raiz.pem
 
-all: signet_autoridad.h
+all: signet_autoridad.h signet_raices.h
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
 
 signet_autoridad.h: $(AUTORIDAD) generar_autoridad.py
 	python3 generar_autoridad.py $(AUTORIDAD) $@
+
+signet_raices.h: $(RAICES) generar_raices.py
+	python3 generar_raices.py $@ $(RAICES)
+
+$(CURDIR)/../vm/claves/fabricante_tpm/raiz.pem:
+	../fabricar_tpm.sh --ca
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) clean

@@ -62,7 +62,7 @@ Empieza desde cero, con firmware y TPM nuevos, y hace unos doce arranques
 | `consola.py` | Arranca QEMU y swtpm, muestra la consola serie, maneja MokManager, detecta cuándo shim rechaza la UKI y repara la cabecera de `altavoces.wav` |
 | `tareas/*.sh` | Lo que hace la VM en cada arranque, después de la fase de arranque. Se copia a `compartido/tarea.sh` |
 | `compartido/` | Carpeta compartida de lectura y escritura (9p): dispositivo, canción y `altavoces.wav`. Si existe `compartido/aprovisionar`, el initramfs aprovisiona |
-| `estado/` | Variables de OVMF (con la MOK registrada) y estado de swtpm |
+| `estado/` | Variables de OVMF (con la MOK registrada) y estado de swtpm. Un swtpm nuevo sale «de fábrica» (`n2/fabricar_tpm.sh`): EK P-256 con certificado del fabricante de pruebas, que es la raíz que lleva `signet.ko` |
 
 El `init` del initramfs:
 

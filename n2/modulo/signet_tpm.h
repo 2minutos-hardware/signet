@@ -3,14 +3,24 @@
  * Núcleo TPM de .signet N2: órdenes TPM 2.0 con sesiones cifradas propias.
  *
  * Todas las órdenes que mueven un secreto usan una sesión con sal (ECDH contra
- * la clave primaria) y cifrado de parámetros AES-128-CFB, para que no se pueda
+ * la EK del TPM) y cifrado de parámetros AES-128-CFB, para que no se pueda
  * espiar en el bus del TPM:
  *   - Create de D y del objeto sellado: el secreto S viaja cifrado (decrypt).
  *   - Unseal de S: la respuesta viaja cifrada (encrypt).
  *   - RSA_Decrypt de la licencia: la clave de la canción viaja cifrada
  *     (encrypt) y la autorización es un HMAC con S, que nunca viaja en claro.
  *
+ * La sal va cifrada para la EK (Endorsement Key, ECC P-256 con la plantilla
+ * estándar del TCG), y solo si su certificado (NV 0x01C0000A, con los
+ * intermedios de 0x01C00100 en adelante) lleva a una raíz de un fabricante de
+ * TPM compilada en el módulo y la clave coincide. Así, alguien interpuesto en
+ * el bus no puede hacerse pasar por el TPM con una clave suya: la privada de
+ * la EK no sale nunca de un TPM auténtico, y la EK es restringida (no hace
+ * ECDH a petición), así que no puede usar otro TPM auténtico para descifrar
+ * la sal.
+ *
  * Objetos:
+ *   EK la del TPM (se regenera cada vez, es determinista).
  *   P  primaria ECC P-256 bajo owner (se regenera cada vez, es determinista).
  *   D  clave del dispositivo, RSA-2048 de descifrado, authValue = S.
  *   K  clave de firma del dispositivo, RSA-2048, authValue = S. Convierte
@@ -38,12 +48,28 @@
 #define SL_TAM_ORDEN	4096
 #define SL_TAM_SECRETO	32
 #define SL_MAX_BLOB	1024
+#define SL_TAM_CERTS	8192	/* certificado de la EK y su cadena */
+#define SL_MAX_CADENA	4
+
+/* Certificados de la EK en NV (perfil de credenciales de EK del TCG). */
+#define SL_NV_EK_CERT	0x01C0000A	/* EK ECC P-256, plantilla L-2 */
+#define SL_NV_CADENA	0x01C00100	/* intermedios, uno por índice */
+
+/* Errores de la comprobación del TPM (errno negativos). */
+#define SL_E_SIN_CERT	(-ENOKEY)	/* no hay certificado de la EK */
+#define SL_E_CADENA	(-EKEYREJECTED)	/* no lleva a una raíz de confianza */
+#define SL_E_EK_DISTINTA (-EBADE)	/* la EK no es la del certificado */
+/* Texto de esos errores, o NULL si `rc` no es uno de ellos. */
+const char *sl_explicar(int rc);
 
 struct sl_tpm {
 	void *transporte;
 	u32 primaria;
 	u8 nombre_primaria[34];
-	u8 primaria_xy[64];
+	u32 ek;
+	u8 ek_xy[64];		/* la de su certificado, ya comprobada */
+	int ek_ok;		/* ek_xy es válida (se puede traer de antes) */
+	u8 certs[SL_TAM_CERTS];
 	u8 cmd[SL_TAM_ORDEN];
 	u8 rsp[SL_TAM_ORDEN];
 	u8 aux[SL_TAM_ORDEN];
@@ -99,7 +125,13 @@ struct sl_revocacion {
  * Errores: <0 es errno (transporte, formato); >0 es un código TPM_RC (véase
  * t->ultimo_rc).
  */
+/*
+ * Crea la primaria y la EK. La primera vez (t->ek_ok == 0) comprueba la EK con
+ * su certificado y la deja en t->ek_xy; después, solo que el TPM da la misma.
+ */
 int sl_primaria(struct sl_tpm *t);
+/* Vacía la primaria y la EK. */
+void sl_soltar(struct sl_tpm *t);
 void sl_vaciar(struct sl_tpm *t, u32 handle);
 
 /* Crea C, D, K y O. Devuelve S y la base del contador; los blobs (cifrados

@@ -80,6 +80,7 @@
   <p class="entradilla">An open file format for buying music once and keeping it. It plays on your devices with no internet and no account, the file can't simply be shared, and any copy that leaks leaves a trace.</p>
   <div class="enlaces">
     <a class="boton" href="https://github.com/2minutos-hardware/signet">Source code and docs on GitHub</a>
+    <a href="https://github.com/2minutos-hardware/signet/blob/main/SPEC.md">Read the specification (v0.1 draft)</a>
   </div>
   <p class="aviso">Research prototype. Everything runs in emulators and nothing has been security-reviewed yet.</p>
 </header>
@@ -157,6 +158,7 @@
         <li class="si">a modified audio frame or downgraded rules;</li>
         <li class="si">a modified kernel module or trusted application;</li>
         <li class="si">an unsigned or unapproved boot image;</li>
+        <li class="si">a fake TPM, or an interposer on the TPM bus;</li>
         <li class="si">disabling Secure Boot, or enrolling your own key;</li>
         <li class="si">reading kernel or secure-world memory;</li>
         <li class="si">recording through a loopback sound card.</li>
@@ -166,7 +168,7 @@
   <h3>Not shown yet</h3>
   <ul class="lista">
     <li class="aun">Real hardware: everything runs in emulators (QEMU, swtpm), with fixed emulated device secrets.</li>
-    <li class="aun">Physical and active bus attacks, and a real secure audio path for N1.</li>
+    <li class="aun">Physical attacks on the chips, and a real secure audio path for N1.</li>
     <li class="aun">Watermark robustness with real music, lossy compression and resampling.</li>
     <li class="aun">Bluetooth on N2, and coexistence with desktop sound servers.</li>
   </ul>
@@ -186,7 +188,7 @@
 <section>
   <h2>Next steps</h2>
   <ul class="lista">
-    <li>A public specification (v0.1) and a security review.</li>
+    <li>A security review of the <a href="https://github.com/2minutos-hardware/signet/blob/main/SPEC.md">specification (v0.1 draft)</a>.</li>
     <li>FLAC with selective encryption, a personal key with device pairing, and lending and resale.</li>
     <li>Real hardware: a mini PC with a firmware TPM, and an Arm board with secure boot, OP-TEE and an audio interface assignable to the secure world.</li>
   </ul>
