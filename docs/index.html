@@ -31,6 +31,10 @@
   .marca svg { width: 34px; height: 34px; }
   h1 { font-size: clamp(2.1rem, 5vw, 3.2rem); line-height: 1.12; margin: 22px 0 16px; letter-spacing: -.02em; }
   .entradilla { font-size: 1.18rem; color: var(--suave); max-width: 640px; margin: 0; }
+  .enlaces { margin-top: 26px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .boton { display: inline-block; font-weight: 600; font-size: .95rem; text-decoration: none; color: var(--fondo);
+           background: var(--texto); border-radius: 8px; padding: 8px 16px; }
+  .boton:hover { background: var(--acento); }
   .aviso { margin-top: 26px; display: inline-block; font-size: .92rem; background: var(--acento-suave);
            color: var(--texto); border-radius: 8px; padding: 8px 14px; }
   section { padding: 44px 0 8px; }
@@ -74,6 +78,9 @@
   </div>
   <h1>Music you actually own.</h1>
   <p class="entradilla">An open file format for buying music once and keeping it. It plays on your devices with no internet and no account, the file can't simply be shared, and any copy that leaks leaves a trace.</p>
+  <div class="enlaces">
+    <a class="boton" href="https://github.com/2minutos-hardware/signet">Source code and docs on GitHub</a>
+  </div>
   <p class="aviso">Research prototype. Everything runs in emulators and nothing has been security-reviewed yet.</p>
 </header>
 
@@ -187,6 +194,7 @@
 
 <footer>
   Signet is a research prototype. Code under GPL-2.0; specification, documentation and this page under CC BY 4.0.
+  Source: <a href="https://github.com/2minutos-hardware/signet">github.com/2minutos-hardware/signet</a>.
 </footer>
 </main>
 </body>

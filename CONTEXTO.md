@@ -8,14 +8,17 @@ hilo. Si eres una sesión de Claude: lee esto y `LEEME.md` antes de nada.
   provisional). `.sig` se descartó porque es la extensión de las firmas de
   GnuPG y de `signify`.
 - **Repositorio:** público, en `github.com/2minutos-hardware/signet`. La web
-  (`docs/`) no está publicada en ningún sitio por ahora.
+  (`docs/index.html`, un solo archivo sin recursos externos) está en GitHub
+  Pages (`2minutos-hardware.github.io/signet`, enlazada en la ficha del
+  repositorio), y el dueño la copia a mano a `dosminutos.es/signet`: si se
+  cambia, hay que pasarle el archivo otra vez.
   - Código GPL-2.0; especificación, documentación y web CC BY 4.0.
   - `README.md` y la web (`docs/`, GitHub Pages) están en inglés; las notas
     de diseño, en español.
   - Se hizo público el 29-11-2026, con la web en GitHub Pages. Ese mismo día
     se puso privado y se desactivó Pages, a petición del dueño, y el 30-11-2026
-    se volvió a hacer público, sin web. Está pendiente decidir dónde se publica
-    la web (lo explicará él).
+    se volvió a hacer público y se reactivó Pages. La web irá también en
+    `dosminutos.es/signet`.
 
 ## La idea
 
