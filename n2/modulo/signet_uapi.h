@@ -76,6 +76,10 @@ struct signet_abrir {
 #define SIGNET_IOC_ABRIR		_IOW('S', 5, struct signet_abrir)
 /* Marca el comienzo del initramfs: extiende el PCR 11 con "enter-initrd". */
 #define SIGNET_IOC_ENTRAR	_IO('S', 6)
+/* Como ENTRAR, pero "enter-initrd" ya lo ha medido systemd-pcrphase: no se
+ * extiende otra vez, y CERRAR tampoco extiende "leave-initrd" (lo hace
+ * systemd al salir del initrd). */
+#define SIGNET_IOC_ENTRAR_SYSTEMD _IO('S', 9)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

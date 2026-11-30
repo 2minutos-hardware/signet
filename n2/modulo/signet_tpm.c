@@ -58,6 +58,7 @@
 #define SA_CONTINUAR		0x01
 #define SA_DESCIFRAR		0x20	/* el 1.er parámetro de la orden va cifrado */
 #define SA_CIFRAR		0x40	/* el 1.er parámetro de la respuesta va cifrado */
+#define SA_AUDITAR		0x80	/* sesión de auditoría: autentica la respuesta */
 
 #define OBJ_FIXEDTPM		(1u << 1)
 #define OBJ_FIXEDPARENT		(1u << 4)
@@ -862,6 +863,8 @@ const char *sl_explicar(int rc)
 		return "el certificado de la EK no es de un fabricante de TPM de confianza";
 	case SL_E_EK_DISTINTA:
 		return "la EK que da el TPM no es la de su certificado (¿hay algo interpuesto en el bus?)";
+	case -EBADMSG:
+		return "la respuesta del TPM no es auténtica: su HMAC no cuadra (¿hay algo interpuesto en el bus?)";
 	}
 	return NULL;
 }
@@ -1156,25 +1159,60 @@ static int nv_incrementar(struct sl_tpm *t, struct sesion *s,
 	return ejecutar(t, &o);
 }
 
+/*
+ * Una sesión HMAC con sal para la EK comprobada, solo para autenticar una
+ * respuesta: quien esté en el bus no conoce la clave de sesión y no puede
+ * falsificar el HMAC. Si la EK aún no se ha comprobado, se comprueba.
+ */
+static int sesion_para_leer(struct sl_tpm *t, struct sesion *s)
+{
+	int rc;
+
+	if (!t->ek_ok) {
+		rc = cargar_ek(t);
+		sl_vaciar(t, t->ek);
+		t->ek = 0;
+		if (rc)
+			return rc;
+	}
+	return iniciar_sesion(t, SE_HMAC, 1, s);
+}
+
+/* Lee el contador con autorización owner por una sesión con sal: la
+ * respuesta va autenticada (un valor falso haría saltarse una revocación). */
 int sl_contador(struct sl_tpm *t, u64 *valor)
 {
 	u8 p[4];
 	struct esc e = { p, 0, sizeof(p), 0 };
-	struct orden o = { .cc = CC_NV_READ, .nh = 2, .auth = AUTH_PW };
+	static const u8 nombre_owner[4] = { 0x40, 0x00, 0x00, 0x01 };
+	struct orden o = { .cc = CC_NV_READ, .nh = 2, .auth = AUTH_SESION };
+	struct sesion ses;
+	u8 nombre[34];
 	struct lec l;
 	const u8 *d;
 	u16 nd;
 	int rc;
 
-	e16(&e, 8);
-	e16(&e, 0);
-	o.handles[0] = RH_OWNER;
-	o.handles[1] = SL_NV_INDICE;
-	o.params = p;
-	o.nparams = e.n;
-	rc = ejecutar(t, &o);
+	rc = sesion_para_leer(t, &ses);
 	if (rc)
 		return rc;
+	e16(&e, 8);
+	e16(&e, 0);
+	nombre_nv(1, nombre);
+	o.handles[0] = RH_OWNER;
+	o.handles[1] = SL_NV_INDICE;
+	o.nombres[0] = nombre_owner;
+	o.nnombres[0] = 4;
+	o.nombres[1] = nombre;
+	o.nnombres[1] = 34;
+	o.params = p;
+	o.nparams = e.n;
+	o.ses = &ses;
+	rc = ejecutar(t, &o);
+	if (rc) {
+		sl_vaciar(t, ses.handle);
+		return rc;
+	}
 	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
 	d = l2b(&l, &nd);
 	if (l.mal || nd != 8)
@@ -1763,20 +1801,30 @@ int sl_leer_pcr(struct sl_tpm *t, unsigned int pcr, u8 valor[32])
 	struct sl_pcrs sel = { { 0 } };
 	u8 p[16];
 	struct esc e = { p, 0, sizeof(p), 0 };
-	struct orden o = { .cc = CC_PCR_READ };
+	struct orden o = { .cc = CC_PCR_READ, .auth = AUTH_SESION,
+			   .atributos = SA_AUDITAR };
+	struct sesion ses;
 	struct lec l;
 	const u8 *d;
 	u32 n;
 	u16 nd;
 	int rc;
 
+	/* Sin handles que autorizar: la sesión va como auditoría, y su HMAC
+	 * autentica la respuesta. */
+	rc = sesion_para_leer(t, &ses);
+	if (rc)
+		return rc;
 	sl_pcrs_poner(&sel, pcr);
 	e_pcrs(&e, &sel);
 	o.params = p;
 	o.nparams = e.n;
+	o.ses = &ses;
 	rc = ejecutar(t, &o);
-	if (rc)
+	if (rc) {
+		sl_vaciar(t, ses.handle);
 		return rc;
+	}
 	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
 	l32(&l);			/* pcrUpdateCounter */
 	n = l32(&l);			/* pcrSelectionOut */

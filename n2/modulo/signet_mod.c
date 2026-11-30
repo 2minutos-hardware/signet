@@ -69,6 +69,11 @@ static bool cerrado;
  * ahora dejaría S sellado a un estado imposible y se perderían las compras.
  */
 static bool medidas_incompletas;
+/* Fases medidas por systemd-pcrphase (véase SIGNET_IOC_ENTRAR_SYSTEMD). */
+static bool fases_systemd;
+/* PCR 11 en enter-initrd: si sigue igual al reproducir, nadie cerró la fase. */
+static u8 pcr_fase_entrada[32];
+static bool hay_pcr_fase_entrada;
 
 struct signet_fd {
 	struct mutex m;
@@ -422,7 +427,7 @@ fin:
 }
 
 /* Comienzo del initramfs, como systemd-pcrphase: PCR 11 += "enter-initrd". */
-static long op_entrar(struct signet_fd *f)
+static long op_entrar(struct signet_fd *f, bool systemd)
 {
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
@@ -450,7 +455,11 @@ static long op_entrar(struct signet_fd *f)
 			if (sl_leer_pcr(t, pcrs[i], v) || !memcmp(v, cero, 32))
 				medidas_incompletas = true;
 	}
-	rc = sl_extender(t, SIGNET_PCR_FASE, SIGNET_FASE_ENTRAR);
+	/* Con systemd, enter-initrd ya está medido: extenderlo otra vez dejaría
+	 * el PCR 11 distinto del aprobado (y del que predice systemd). */
+	rc = systemd ? 0 : sl_extender(t, SIGNET_PCR_FASE, SIGNET_FASE_ENTRAR);
+	if (!rc)
+		hay_pcr_fase_entrada = !sl_leer_pcr(t, SIGNET_PCR_FASE, pcr_fase_entrada);
 	tpm_cerrar(t, chip);
 	if (rc) {
 		motivo(f, "no se ha podido extender el PCR %d (0x%lx)", SIGNET_PCR_FASE, rc);
@@ -459,7 +468,9 @@ static long op_entrar(struct signet_fd *f)
 		motivo(f, "las medidas del arranque están incompletas: el firmware no ha medido el "
 		       "arranque en el TPM (PCR 7, 11 o 14 a cero)");
 	} else {
-		motivo(f, "fase \"%s\" (PCR %d)", SIGNET_FASE_ENTRAR, SIGNET_PCR_FASE);
+		fases_systemd = systemd;
+		motivo(f, "fase \"%s\" (PCR %d)%s", SIGNET_FASE_ENTRAR, SIGNET_PCR_FASE,
+		       systemd ? ", medida por systemd" : "");
 	}
 fin:
 	mutex_unlock(&global);
@@ -474,6 +485,15 @@ static long op_cerrar(struct signet_fd *f)
 
 	mutex_lock(&global);
 	if (cerrado) {
+		rc = 0;
+		goto fin;
+	}
+	if (fases_systemd) {
+		/* leave-initrd lo extiende systemd al salir del initrd; el módulo
+		 * ya no deja cargar S, y no reproduce si el PCR 11 no ha cambiado. */
+		cerrado = true;
+		motivo(f, "fase cerrada en el módulo; systemd extiende \"%s\" al salir del initrd",
+		       SIGNET_FASE_SALIR);
 		rc = 0;
 		goto fin;
 	}
@@ -720,6 +740,22 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 		motivo(f, "no hay TPM");
 		goto fin;
 	}
+	/* Si el PCR 11 sigue como en enter-initrd, la fase no se cerró (por
+	 * ejemplo, systemd no extendió leave-initrd): cualquiera podría
+	 * desprecintar S con el TPM. No se reproduce. */
+	if (hay_pcr_fase_entrada) {
+		u8 v[32];
+
+		rc = sl_leer_pcr(t, SIGNET_PCR_FASE, v);
+		if (rc || !memcmp(v, pcr_fase_entrada, 32)) {
+			tpm_cerrar(t, chip);
+			motivo(f, rc ? "no se ha podido leer el PCR %d (%s)" :
+			       "la fase de arranque sigue abierta (PCR %d sin \"leave-initrd\"): "
+			       "no se reproduce", SIGNET_PCR_FASE, explicar_tpm(rc));
+			rc = -EPERM;
+			goto fin;
+		}
+	}
 	rc = sl_desenvolver(t, s, &d[0], &d[1], lic, a.licencia.len, et, sizeof(et),
 			    clave, sizeof(clave), &nclave);
 	tpm_cerrar(t, chip);
@@ -883,7 +919,10 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		rc = op_cargar(f, p);
 		break;
 	case SIGNET_IOC_ENTRAR:
-		rc = op_entrar(f);
+		rc = op_entrar(f, false);
+		break;
+	case SIGNET_IOC_ENTRAR_SYSTEMD:
+		rc = op_entrar(f, true);
 		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);

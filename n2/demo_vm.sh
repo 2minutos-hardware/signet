@@ -105,4 +105,15 @@ vm mok_atacante.sh --vars OVMF_VARS_atacante.fd --clave-mok atacante
 titulo "11. Control: el sistema sin alterar (UKI v2) sigue reproduciendo"
 vm arranque_alterado.sh
 
+titulo "12. Initramfs con systemd (simulado): systemd mide las fases y el módulo no las repite"
+echo salir > "$C/simular_systemd"
+vm arranque_alterado.sh
+rm -f "$C/simular_systemd"
+echo "  (el PCR 11 es el del paso 11: enter-initrd y leave-initrd, una vez cada una)"
+
+titulo "13. ATAQUE: un initramfs con systemd que no cierra la fase (sin leave-initrd)"
+echo sin-salida > "$C/simular_systemd"
+vm arranque_alterado.sh
+rm -f "$C/simular_systemd"
+
 titulo "Fin"

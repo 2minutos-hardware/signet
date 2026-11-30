@@ -111,6 +111,33 @@ static int todo(int fd, u8 *b, size_t n, int escribir)
 }
 
 /*
+ * SIGNET_INTERPOSITOR=lecturas: cambia el último byte de las respuestas de
+ * NV_Read (el contador) y PCR_Read, para que el módulo se salte una
+ * revocación o dé por buenas unas medidas que no lo son.
+ */
+static void falsear_lectura(const u8 *cmd, size_t n, u8 *rsp, size_t nrsp)
+{
+	u32 cc, np;
+
+	if (n < 10 || nrsp < 14 || rsp[0] != 0x80 || rsp[1] != 0x02 ||
+	    rsp[6] | rsp[7] | rsp[8] | rsp[9])
+		return;
+	cc = (u32)cmd[6] << 24 | (u32)cmd[7] << 16 | (u32)cmd[8] << 8 | cmd[9];
+	if (cc != 0x14E && cc != 0x17E)
+		return;
+	/* De NV_Read, solo el contador (nvIndex, segundo handle). */
+	if (cc == 0x14E && (n < 18 || cmd[14] != 0x01 || cmd[15] != 0x81 ||
+			    cmd[16] != 0xA1 || cmd[17] != 0x10))
+		return;
+	np = (u32)rsp[10] << 24 | (u32)rsp[11] << 16 | (u32)rsp[12] << 8 | rsp[13];
+	if (!np || 14 + (size_t)np > nrsp)
+		return;
+	rsp[14 + np - 1] ^= 0x01;
+	fprintf(stderr, "  [interpuesto en el bus] cambio la respuesta de %s\n",
+		cc == 0x14E ? "NV_Read" : "PCR_Read");
+}
+
+/*
  * Ataque de prueba (SIGNET_INTERPOSITOR=ek): alguien interpuesto en el bus del
  * TPM cambia la EK que devuelve CreatePrimary por una clave suya, para poder
  * descifrar la sal de las sesiones y, con ella, todo lo que viaja cifrado.
@@ -123,6 +150,11 @@ static void interponer(const u8 *cmd, size_t n, u8 *rsp, size_t nrsp)
 	size_t i = 20;		/* cabecera, handle, paramSize y tamaño de TPM2B_PUBLIC */
 	BIGNUM *x = NULL, *y = NULL;
 	EVP_PKEY *k;
+
+	if (modo && !strcmp(modo, "lecturas")) {
+		falsear_lectura(cmd, n, rsp, nrsp);
+		return;
+	}
 
 	if (!modo || strcmp(modo, "ek") || n < 14 || nrsp < 20 ||
 	    rsp[6] | rsp[7] | rsp[8] | rsp[9] ||			/* rc != 0 */

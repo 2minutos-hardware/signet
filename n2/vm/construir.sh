@@ -108,12 +108,25 @@ mount -t devtmpfs dev /dev
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
 mount -t securityfs securityfs /sys/kernel/security
 mount -t tmpfs tmp /tmp
+mount -t tmpfs run /run
 for m in $(cat /m/orden); do insmod /m/$m.ko || echo "!! no carga $m"; done
 o=trans=virtio,version=9p2000.L,msize=262144
 mount -t 9p -o $o,ro usr /usr
 mount -t 9p -o $o,ro signet /app/signet
 mount -t 9p -o $o salida /salida
 echo "== signet-vm: arranque listo (UKI v$(cat /etc/signet-version)); lockdown: $(cat /sys/kernel/security/lockdown)"
+# Prueba: simular el initramfs de una distribución con systemd, donde
+# systemd-pcrphase mide enter-initrd (y lo apunta en su registro) antes que
+# nadie, y leave-initrd al salir. Con "sin-salida", no cierra la fase.
+fase_systemd() {
+  d=$(printf %s "$1" | sha256sum | cut -c1-64)
+  TPM2TOOLS_TCTI=device:/dev/tpmrm0 tpm2_pcrextend 11:sha256=$d
+  mkdir -p /run/log/systemd
+  printf '\036{"pcr":11,"digests":[{"hashAlg":"sha256","digest":"%s"}],"content_type":"systemd","content":{"string":"%s","eventType":"phase"}}\n' \
+    "$d" "$1" >> /run/log/systemd/tpm2-measure.log
+  echo "  (simulado) systemd-pcrphase: $1"
+}
+[ -f /salida/simular_systemd ] && fase_systemd enter-initrd
 # Fase de arranque de .signet, antes de que corra nada más. Pase lo que pase,
 # signet-arranque cierra la fase (PCR 11 += "leave-initrd").
 if insmod /m/signet.ko 2>/tmp/err; then
@@ -133,6 +146,9 @@ if insmod /m/signet.ko 2>/tmp/err; then
   fi
 else
   echo "  ✗ signet.ko no carga: $(cat /tmp/err)"
+fi
+if [ -f /salida/simular_systemd ] && ! grep -q sin-salida /salida/simular_systemd; then
+  fase_systemd leave-initrd
 fi
 if [ -f /salida/tarea.sh ]; then
   cd /app && sh /salida/tarea.sh 2>&1
@@ -159,7 +175,8 @@ fi
 cp /usr/lib/shim/shimx64.efi.signed.latest esp/EFI/BOOT/BOOTX64.EFI
 cp /usr/lib/shim/mmx64.efi esp/EFI/BOOT/mmx64.efi
 rm -rf esp/EFI/ubuntu esp/EFI/BOOT/grub.cfg esp/initrd.img esp/arranque.cfg
-CMDLINE="console=ttyS0,115200 loglevel=4 lockdown=confidentiality"
+# Sin lockdown=: signet-arranque lo sube a confidentiality desde el initramfs.
+CMDLINE="console=ttyS0,115200 loglevel=4"
 uki() {   # salida  línea_de_órdenes
   ukify build --linux esp/vmlinuz --initrd construccion/initrd.img \
     --cmdline "$2" --uname "$K" --os-release "@/etc/os-release" \
@@ -174,8 +191,8 @@ cp "construccion/uki_v$VERSION.efi" esp/EFI/BOOT/grubx64.efi
 mkdir -p compartido/aprobaciones
 python3 "$N2/firmar_estado.py" aprobar --clave claves/autoridad.pem --version "$VERSION" \
   --uki "construccion/uki_v$VERSION.efi" -o "compartido/aprobaciones/v$VERSION.apr"
-# Para los ataques: una UKI con lockdown=integrity firmada para Secure Boot por
-# la fundación, pero que la autoridad no ha aprobado.
+# Para los ataques: una UKI con otra línea de órdenes (lockdown=integrity),
+# firmada para Secure Boot por la fundación, pero que la autoridad no ha aprobado.
 uki construccion/uki_integrity.efi "console=ttyS0,115200 loglevel=4 lockdown=integrity"
 # Y una UKI sin firmar para Secure Boot.
 cp "construccion/uki_v$VERSION.efi" construccion/uki_sin_firmar.efi

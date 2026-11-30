@@ -19,6 +19,7 @@
  *         SHA-256 de la clave de la canción
  *   prueba_nucleo PUERTO desprecintar DIR LOCAL.apl
  *   prueba_nucleo PUERTO contador
+ *   prueba_nucleo PUERTO pcr N
  *   prueba_nucleo - id DIR
  *   prueba_nucleo - marca ID CANALES < pcm > pcm_marcado
  */
@@ -195,6 +196,18 @@ int main(int argc, char **argv)
 		rc = sl_extender(&t, SIGNET_PCR_FASE, argv[3]);
 		if (rc)
 			morir("extender", rc);
+		return 0;
+	}
+	if (!strcmp(argv[2], "pcr") && argc == 4) {
+		u8 v[32];
+		int i;
+
+		rc = sl_leer_pcr(&t, (unsigned int)atoi(argv[3]), v);
+		if (rc)
+			morir("pcr", rc);
+		for (i = 0; i < 32; i++)
+			printf("%02x", v[i]);
+		printf("\n");
 		return 0;
 	}
 	if (!strcmp(argv[2], "contador") && argc == 3) {

@@ -216,4 +216,14 @@ echo "  Control, el mismo TPM sin nadie en medio:"
 $N $P2 aprovisionar "$D/disp_bus" >/dev/null && echo "  ✓ aprovisiona"
 parar_otro
 
+titulo "20. ATAQUE: alguien en el bus cambia el valor del contador al leerlo"
+echo "  (si colara, el módulo creería que ya está revocado y no subiría el contador)"
+SIGNET_INTERPOSITOR=lecturas debe_fallar $N $P contador
+echo "  Control, sin nadie en medio: contador = $($N $P contador)"
+
+titulo "21. ATAQUE: alguien en el bus cambia un PCR al leerlo"
+echo "  (si colara, el módulo daría por medido un arranque que no lo está)"
+SIGNET_INTERPOSITOR=lecturas debe_fallar $N $P pcr 11
+echo "  Control, sin nadie en medio: PCR 11 = $($N $P pcr 11 | cut -c1-16)…"
+
 titulo "Fin: el núcleo funciona contra swtpm y los ataques fallan"

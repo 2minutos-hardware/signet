@@ -203,10 +203,8 @@ o con una EK distinta, se niega con un motivo claro.
   el intermedio del dispositivo en `0x01C00100`; el analizador del kernel
   acepta los dos. Para comprobar la cadena entera harían falta el intermedio
   de AMD y la raíz de Microsoft, que no van en el TPM.
-- **Falta:** las lecturas de PCR y del contador aún no van por sesiones
-  autenticadas. Un atacante activo podría hacer que el módulo se saltara una
-  revocación o se equivocara al comprobar las medidas, aunque no sacaría S
-  ni claves, porque el TPM aplica los valores reales en las políticas.
+- **Lecturas:** los PCR y el contador también se leen con sesiones con sal
+  para la EK, así que sus respuestas van autenticadas por HMAC.
 
 ## Interfaz del módulo
 
@@ -353,21 +351,27 @@ Corrección, en el diseño y no solo en la VM:
 1. ~~Revocación de estados aprobados~~: hecho (contador NV, véase arriba).
    Falta que las versiones revocadas tampoco arranquen (SBAT o dbx); hoy
    arrancan, pero no abren S.
-2. **Usar las fases de systemd** cuando el initramfs ya las extienda (Ubuntu,
-   Fedora…), en lugar de extender `enter-initrd` una segunda vez.
+2. ~~Usar las fases de systemd~~: hecho. Si el registro de systemd
+   (`/run/log/systemd/tpm2-measure.log`) ya tiene `enter-initrd` en el PCR 11,
+   `signet-arranque` usa `SIGNET_IOC_ENTRAR_SYSTEMD`: el módulo no extiende
+   `enter-initrd` ni `leave-initrd` (lo hace systemd al salir del initrd), y
+   no reproduce si el PCR 11 sigue como en `enter-initrd`, es decir, si nadie
+   cerró la fase. En la VM se simula (pasos 12 y 13 de la demo).
 3. **Autoaprobación al estilo de secboot**, sin firma de la distribución. Con
    UKI genéricas firmadas por la distribución, el módulo podría aprobar él
    mismo cada UKI nueva: comprobar su firma de Secure Boot, calcular su
    PCR 11 y firmarla con K. Ya existen K y el contador.
-4. Subir el lockdown a `confidentiality` desde `signet-arranque` (se puede
-   escribir en `/sys/kernel/security/lockdown`; solo sube), en lugar de
-   exigirlo en la línea de órdenes.
+4. ~~Subir el lockdown desde `signet-arranque`~~: hecho. Escribe
+   `confidentiality` en `/sys/kernel/security/lockdown` (solo puede subir) y
+   la UKI ya no lo lleva en la línea de órdenes.
 5. Cambios del PCR 7 (actualizaciones de `dbx`): volver a sellar solo O, con
    la misma S, con el PCR 7 previsto a partir de las variables EFI firmadas.
 6. ~~Verificar la autenticidad de la clave primaria~~: hecho, con la EK y su
-   certificado (véase «Autenticidad del TPM»). Falta leer los PCR y el
-   contador con sesiones autenticadas, y aceptar el certificado desde disco
-   en los TPM de firmware que no lo guardan en NV.
+   certificado (véase «Autenticidad del TPM»). Los PCR y el contador se leen
+   ya con sesiones con sal para la EK (el contador con autorización owner;
+   PCR_Read con una sesión de auditoría), así que una respuesta falsificada
+   se detecta (pasos 20 y 21 de la prueba del núcleo). Falta aceptar el
+   certificado desde disco en los TPM de firmware que no lo guardan en NV.
 7. ~~Generador de números aleatorios de OP-TEE en QEMU~~: hecho (véase
    `n1/LEEME.md`). OP-TEE se sembraba con el reloj del arranque; ahora, con
    RNDRRS.

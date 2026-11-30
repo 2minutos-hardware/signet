@@ -17,6 +17,14 @@
  *       con el sistema ya arrancado (S en el kernel): aprobar una UKI nueva
  *       antes de reiniciar con ella.
  *
+ * Si systemd-pcrphase ya ha medido "enter-initrd" (lo dice su registro,
+ * /run/log/systemd/tpm2-measure.log), no se extiende otra vez, y
+ * "leave-initrd" lo extiende systemd al salir del initrd.
+ *
+ * Antes de nada, sube el lockdown del kernel a «confidentiality» (en
+ * securityfs solo puede subir), así que la línea de órdenes de la UKI no
+ * tiene que pedirlo.
+ *
  * En las tres primeras, pase lo que pase, la fase se cierra: si no, otro
  * proceso podría desprecintar S después. Si el firmware no ha medido el
  * arranque (PCR 7, 11 o 14 a cero), no se hace nada más y se sale con 3: hay
@@ -38,6 +46,69 @@
 #define TAM_LOCAL	300
 
 static int fd;
+
+#define LOCKDOWN "/sys/kernel/security/lockdown"
+#define REGISTRO_SYSTEMD "/run/log/systemd/tpm2-measure.log"
+
+/*
+ * ¿Ha medido ya systemd la fase enter-initrd en el PCR 11? Su registro es
+ * JSON-SEQ: un registro por medida, cada uno tras un byte 0x1E. Basta con
+ * uno que hable del PCR 11 y de "enter-initrd".
+ */
+static int fase_de_systemd(void)
+{
+	size_t n = 0, i, j;
+	char *b = NULL, *r;
+	FILE *f = fopen(REGISTRO_SYSTEMD, "rb");
+	int si = 0;
+
+	if (!f)
+		return 0;
+	b = malloc(1 << 20);
+	if (b)
+		n = fread(b, 1, (1 << 20) - 1, f);
+	fclose(f);
+	if (!b)
+		return 0;
+	b[n] = 0;
+	for (r = strtok(b, "\x1e"); r && !si; r = strtok(NULL, "\x1e")) {
+		for (i = j = 0; r[i]; i++)	/* sin espacios: "pcr" : 11 -> "pcr":11 */
+			if (r[i] != ' ' && r[i] != '\n' && r[i] != '\t')
+				r[j++] = r[i];
+		r[j] = 0;
+		si = (strstr(r, "\"pcr\":11,") || strstr(r, "\"pcr\":11}")) &&
+		     strstr(r, "\"enter-initrd\"");
+	}
+	free(b);
+	return si;
+}
+
+/*
+ * Sube el lockdown a «confidentiality». El archivo lista los modos con el
+ * actual entre corchetes; escribir uno más alto lo sube, y nunca baja.
+ */
+static void subir_lockdown(void)
+{
+	char modos[128] = "";
+	FILE *f = fopen(LOCKDOWN, "r+");
+
+	if (!f) {
+		printf("  ✗ no se puede abrir %s (¿securityfs montado?)\n", LOCKDOWN);
+		return;
+	}
+	if (fgets(modos, sizeof(modos), f) && !strstr(modos, "[confidentiality]")) {
+		rewind(f);
+		fputs("confidentiality", f);
+	}
+	fclose(f);
+	f = fopen(LOCKDOWN, "r");
+	if (f && fgets(modos, sizeof(modos), f) && strstr(modos, "[confidentiality]"))
+		printf("  ✓ lockdown: confidentiality\n");
+	else
+		printf("  ✗ no se ha podido subir el lockdown: el módulo será N3\n");
+	if (f)
+		fclose(f);
+}
 
 static const char *motivo(void)
 {
@@ -237,6 +308,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "uso: véase el comentario de signet_arranque.c\n");
 		return 1;
 	}
+	subir_lockdown();
 	fd = open("/dev/signet", O_RDWR);
 	if (fd < 0) {
 		perror("/dev/signet");
@@ -245,7 +317,7 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "convertir") && argc == 4)
 		return convertir(argv[2], argv[3]);
 
-	if (ioctl(fd, SIGNET_IOC_ENTRAR)) {
+	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());
 	} else if (strcmp(argv[1], "cerrar")) {
 		struct signet_estado e;
