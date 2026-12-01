@@ -1,6 +1,6 @@
 # La demostración N2 completa en una VM (n2/demo_vm.sh): Secure Boot con claves
 # propias, MOK, UKI, signet.ko, TPM con EK certificada, actualizaciones,
-# revocación, dbx, autoaprobación y los ataques. Tarda alrededor de una hora.
+# revocación, dbx, autoaprobación y los ataques. Tarda unos 6 minutos.
 #
 # Corre en un contenedor de Ubuntu 26.10 (el kernel 7.3 con el que se compila
 # y arranca la VM) con /dev/kvm del runner. No usa secretos: todas las claves
