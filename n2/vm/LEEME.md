@@ -51,7 +51,7 @@ n2/demo_vm.sh
 ```
 
 Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
-(unos 40 minutos):
+(unos 40 minutos aquí; en GitHub Actions, unos 6):
 
 1. pone claves de Secure Boot propias (PK y KEK; db y dbx de Microsoft);
 2. registra la MOK, pasando por MokManager con el puerto serie;
@@ -64,6 +64,12 @@ Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
    sellar S para el PCR 7 nuevo) y comprueba que shim ya no la arranca;
 9. **la UKI v3 se autoaprueba**: firmada por la fundación, sin aprobación de
    la autoridad; una firmada por otra clave o modificada, no.
+
+La misma demo corre en GitHub Actions (`.github/workflows/n2-vm.yml`), en un
+contenedor de Ubuntu 26.10 con KVM, en cada cambio de `n2/` y cada lunes.
+`n2/comprobar_demo.sh` revisa el registro y hace fallar el job si falta algún
+resultado o si algún ataque funciona. Allí tarda unos 6 minutos; aquí, más,
+por los reintentos (la carrera de swtpm y los arranques mudos de QEMU).
 
 ## Piezas
 

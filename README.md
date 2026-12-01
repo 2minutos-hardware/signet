@@ -1,6 +1,7 @@
 # Signet
 
 [![Tests](https://github.com/2minutos-hardware/signet/actions/workflows/pruebas.yml/badge.svg)](https://github.com/2minutos-hardware/signet/actions/workflows/pruebas.yml)
+[![N2 VM demo](https://github.com/2minutos-hardware/signet/actions/workflows/n2-vm.yml/badge.svg)](https://github.com/2minutos-hardware/signet/actions/workflows/n2-vm.yml)
 
 **Music you actually own.** Signet is an open file format, and a research
 prototype, for buying music once and keeping it:
@@ -79,7 +80,17 @@ TEE. No level asks the listener to buy a chip.
   a TPM manufacturer root compiled into the module. The module checks the
   chain with the kernel's own X.509 parser and keyrings. An attacker
   interposed on the bus can't stand in for the TPM.
-- **Platform checks.** The module requires `lockdown=confidentiality`.
+- **Firmware updates without losing purchases.** A `dbx` update changes
+  PCR 7. Before rebooting, the module re-seals S for the PCR 7 there will be,
+  which it computes itself from the firmware's event log and the new `dbx`
+  (never from a value user space gives it).
+- **Self-approval.** A UKI signed by the foundation, with its version in a
+  `.signet` section, can be approved by the device itself: the module checks
+  the Authenticode signature and predicts PCR 11 as `systemd-measure` does.
+- **Plays well with systemd.** If `systemd-pcrphase` already measures the
+  boot phases, the module doesn't repeat them, and refuses to play if
+  nobody closed the phase.
+- **Platform checks.** The helper raises the lockdown to `confidentiality`.
   Playback only goes to an allow-list of real sound cards (never
   `snd-aloop`). Provisioning is refused when the firmware didn't measure the
   boot.
@@ -100,10 +111,14 @@ Shown in the demos:
   - rolling back to a revoked boot image;
   - deleting and recreating the revocation counter;
   - a TPM without an EK certificate, or from an unknown manufacturer;
-  - an interposer on the TPM bus that swaps the EK for its own key;
+  - an interposer on the TPM bus that swaps the EK for its own key, or
+    alters a PCR or counter read;
+  - booting a UKI that has been revoked in `dbx`;
+  - self-approving a UKI signed by another key, or modified;
+  - an initramfs that leaves the boot phase open;
   - reading kernel or secure-world memory;
   - recording through a loopback sound card.
-- Purchases survive a boot-image update.
+- Purchases survive a boot-image update and a `dbx` update.
 
 Not shown:
 
@@ -140,8 +155,11 @@ Not shown:
 
 On every push, GitHub Actions runs the TPM core test against swtpm (21 steps,
 including the bus attacks) and the N3 demo
-([workflow](.github/workflows/pruebas.yml)). The VM demos below take longer
-and are run by hand.
+([workflow](.github/workflows/pruebas.yml)). The full N2 demo also runs in
+Actions, in an Ubuntu 26.10 container with KVM, on changes to `n2/` and
+weekly ([workflow](.github/workflows/n2-vm.yml)); it takes about 6 minutes
+there and fails if any expected result is missing or any attack succeeds. The N1 demo
+is run by hand.
 
 All on Ubuntu 26.10 (x86-64).
 
