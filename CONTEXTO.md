@@ -238,3 +238,8 @@ Limitaciones conocidas: ver `LEEME.md`.
    certificado de un fabricante de confianza; véase `FASE2.md`) y N1 siembra
    el generador de OP-TEE con RNDR (véase `n1/LEEME.md`). Siguiente: revisión
    de seguridad y búsqueda de socios.
+6. **N2 completo en la VM (01-12-2026):** lockdown desde el arranque, lecturas
+   del TPM autenticadas, fases de systemd, resellado tras actualizaciones de
+   dbx (el módulo calcula el PCR 7 previsto), revocación de UKI en dbx y
+   autoaprobación de UKI firmadas por la fundación. `n2/demo_vm.sh` pasa
+   entera (pasos 0b a 17). Detalles en `FASE2.md` y `SPEC.md`.

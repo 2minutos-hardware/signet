@@ -131,14 +131,20 @@ fase_systemd() {
 # signet-arranque cierra la fase (PCR 11 += "leave-initrd").
 if insmod /m/signet.ko 2>/tmp/err; then
   if [ -f /salida/aprovisionar ]; then
-    rm -f /salida/aprovisionar; mkdir -p /salida/dispositivo
+    mkdir -p /salida/dispositivo
     signet-arranque aprovisionar /salida/dispositivo /salida/aprobaciones
+    rc=$?
+    # La marca se quita solo si ha ido bien: si el arranque no estaba medido,
+    # consola.py lo repite y hay que volver a intentarlo.
+    [ $rc -eq 0 ] && rm -f /salida/aprovisionar
   elif [ -f /salida/dispositivo/o.pub ]; then
     signet-arranque cargar /salida/dispositivo /salida/aprobaciones /salida/revocacion.rev
+    rc=$?
   else
     signet-arranque cerrar
+    rc=$?
   fi
-  if [ $? -eq 3 ]; then
+  if [ $rc -eq 3 ]; then
     # El firmware no ha medido este arranque (pasa a veces con swtpm): la VM no
     # sirve para la prueba. consola.py lo ve y repite el arranque.
     echo "== signet-vm: arranque sin medidas"
@@ -178,7 +184,10 @@ rm -rf esp/EFI/ubuntu esp/EFI/BOOT/grub.cfg esp/initrd.img esp/arranque.cfg
 # Sin lockdown=: signet-arranque lo sube a confidentiality desde el initramfs.
 CMDLINE="console=ttyS0,115200 loglevel=4"
 uki() {   # salida  línea_de_órdenes
+  # .signet: la versión, para que el módulo pueda aprobar la UKI él mismo
+  # (autoaprobación); no la mide systemd-stub, así que no cambia el PCR 11.
   ukify build --linux esp/vmlinuz --initrd construccion/initrd.img \
+    --section ".signet:version=$VERSION" \
     --cmdline "$2" --uname "$K" --os-release "@/etc/os-release" \
     --signtool sbsign --secureboot-private-key claves/fundacion.key \
     --secureboot-certificate claves/fundacion.pem --output "$1" >/dev/null 2>&1
@@ -188,9 +197,13 @@ uki "construccion/uki_v$VERSION.efi" "$CMDLINE"
 cp "construccion/uki_v$VERSION.efi" esp/EFI/BOOT/grubx64.efi
 # La autoridad (la distribución) publica su aprobación, genérica: el PCR 11 que
 # dejará esta UKI en enter-initrd (systemd-measure) y su número de versión.
+# Con SIN_APROBACION=1 no hay aprobación: el dispositivo tendrá que aprobar la
+# UKI él mismo (signet-arranque aprobar-uki), porque la firma la fundación.
 mkdir -p compartido/aprobaciones
-python3 "$N2/firmar_estado.py" aprobar --clave claves/autoridad.pem --version "$VERSION" \
-  --uki "construccion/uki_v$VERSION.efi" -o "compartido/aprobaciones/v$VERSION.apr"
+if [[ "${SIN_APROBACION:-0}" != 1 ]]; then
+  python3 "$N2/firmar_estado.py" aprobar --clave claves/autoridad.pem --version "$VERSION" \
+    --uki "construccion/uki_v$VERSION.efi" -o "compartido/aprobaciones/v$VERSION.apr"
+fi
 # Para los ataques: una UKI con otra línea de órdenes (lockdown=integrity),
 # firmada para Secure Boot por la fundación, pero que la autoridad no ha aprobado.
 uki construccion/uki_integrity.efi "console=ttyS0,115200 loglevel=4 lockdown=integrity"
@@ -199,6 +212,12 @@ cp "construccion/uki_v$VERSION.efi" construccion/uki_sin_firmar.efi
 sbattach --remove construccion/uki_sin_firmar.efi >/dev/null
 
 # -- 5. Firmware: variables con las claves de Microsoft y Secure Boot activado ------
-[[ -f estado/OVMF_VARS.fd ]] || cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd estado/OVMF_VARS.fd
+# Firmware nuevo en modo de configuración (sin claves): la demo empieza poniendo
+# las nuestras (PK y KEK propias; db y dbx de Microsoft, para que arranque el
+# shim de Ubuntu), con las que luego se firman actualizaciones de dbx.
+if [[ ! -f estado/OVMF_VARS.fd ]]; then
+  cp /usr/share/OVMF/OVMF_VARS_4M.fd estado/OVMF_VARS.fd
+  ./claves_firmware.sh compartido/firmware >/dev/null
+fi
 
 echo "VM construida en $VM (kernel $K, UKI v$VERSION)"

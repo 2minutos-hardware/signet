@@ -80,6 +80,32 @@ struct signet_abrir {
  * extiende otra vez, y CERRAR tampoco extiende "leave-initrd" (lo hace
  * systemd al salir del initrd). */
 #define SIGNET_IOC_ENTRAR_SYSTEMD _IO('S', 9)
+
+/*
+ * Tras una actualización de dbx, y antes de reiniciar: con S cargado, el módulo
+ * calcula él mismo el PCR 7 que habrá (registro de eventos del firmware y dbx
+ * actual) y devuelve otro O sellado para ese PCR 7. Si dbx no ha cambiado,
+ * nuevo_pub.len = 0.
+ */
+struct signet_resellar {
+	struct signet_blob k_pub, o_pub;		/* entrada */
+	struct signet_blob nuevo_pub, nuevo_priv;	/* salida */
+};
+#define SIGNET_IOC_RESELLAR	_IOWR('S', 10, struct signet_resellar)
+
+/*
+ * Autoaprobación: una UKI firmada (Authenticode) por la fundación, cuya clave
+ * va compilada en el módulo, se aprueba sin la autoridad: el módulo calcula su
+ * PCR 11 y toma la versión de su sección ".signet". Necesita S. Devuelve la
+ * aprobación local (300 bytes).
+ */
+struct signet_aprobar_uki {
+	struct signet_blob k_pub, k_priv;
+	__u64 uki;		/* la UKI entera, en espacio de usuario */
+	__u64 tam_uki;
+	struct signet_blob local;	/* salida */
+};
+#define SIGNET_IOC_APROBAR_UKI	_IOWR('S', 11, struct signet_aprobar_uki)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

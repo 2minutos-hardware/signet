@@ -16,6 +16,14 @@
  *   signet-arranque convertir DIR APROBACIÓN.apr
  *       con el sistema ya arrancado (S en el kernel): aprobar una UKI nueva
  *       antes de reiniciar con ella.
+ *   signet-arranque resellar DIR
+ *       con el sistema ya arrancado, tras una actualización de dbx: el módulo
+ *       sella S para el PCR 7 que habrá y lo deja en DIR/o_previsto.*. Al
+ *       cargar se prueba O y, si no vale, O previsto, que pasa a ser O.
+ *   signet-arranque aprobar-uki DIR UKI.efi
+ *       con el sistema ya arrancado: el módulo aprueba él mismo una UKI firmada
+ *       por la fundación (sin la autoridad) y deja la aprobación local en
+ *       DIR/locales/UKI.efi.apl.
  *
  * Si systemd-pcrphase ya ha medido "enter-initrd" (lo dice su registro,
  * /run/log/systemd/tpm2-measure.log), no se extiende otra vez, y
@@ -219,20 +227,23 @@ static void convertir_nuevas(const char *dir, const char *aprobaciones)
 		closedir(d);
 }
 
-static int cargar(const char *dir)
+/* Prueba las aprobaciones locales con el objeto sellado `o` (o / o_previsto). */
+static int cargar_con(const char *dir, const char *o, int *probadas)
 {
 	size_t nk1, nk2, no1, no2, nl;
+	char n_pub[32], n_priv[32];
 	uint8_t *kpub = leer(dir, "k.pub", &nk1), *kpriv = leer(dir, "k.priv", &nk2);
-	uint8_t *opub = leer(dir, "o.pub", &no1), *opriv = leer(dir, "o.priv", &no2);
+	uint8_t *opub, *opriv;
 	char dir_l[1024];
 	struct dirent *de;
 	DIR *d;
-	int probadas = 0;
 
-	if (!kpub || !kpriv || !opub || !opriv) {
-		printf("  ✗ no hay dispositivo en %s\n", dir);
+	snprintf(n_pub, sizeof(n_pub), "%s.pub", o);
+	snprintf(n_priv, sizeof(n_priv), "%s.priv", o);
+	opub = leer(dir, n_pub, &no1);
+	opriv = leer(dir, n_priv, &no2);
+	if (!kpub || !kpriv || !opub || !opriv)
 		return 1;
-	}
 	snprintf(dir_l, sizeof(dir_l), "%s/locales", dir);
 	d = opendir(dir_l);
 	while (d && (de = readdir(d))) {
@@ -241,26 +252,117 @@ static int cargar(const char *dir)
 
 		if (!strstr(de->d_name, ".apl") || !(local = leer(dir_l, de->d_name, &nl)))
 			continue;
-		probadas++;
+		(*probadas)++;
 		c.k_pub = blob(kpub, nk1);
 		c.k_priv = blob(kpriv, nk2);
 		c.o_pub = blob(opub, no1);
 		c.o_priv = blob(opriv, no2);
 		c.local = blob(local, nl);
 		if (!ioctl(fd, SIGNET_IOC_CARGAR, &c)) {
-			printf("  ✓ %s (%s)\n", motivo(), de->d_name);
+			printf("  ✓ %s (%s, %s)\n", motivo(), de->d_name, o);
 			closedir(d);
 			return 0;
 		}
-		printf("    %s: %s\n", de->d_name, motivo());
+		printf("    %s con %s: %s\n", de->d_name, o, motivo());
 	}
 	if (d)
 		closedir(d);
+	return 1;
+}
+
+static void renombrar(const char *dir, const char *de, const char *a)
+{
+	char r1[1024], r2[1024];
+
+	snprintf(r1, sizeof(r1), "%s/%s", dir, de);
+	snprintf(r2, sizeof(r2), "%s/%s", dir, a);
+	rename(r1, r2);
+}
+
+static int cargar(const char *dir)
+{
+	struct stat st;
+	char ruta[1024];
+	int probadas = 0;
+
+	snprintf(ruta, sizeof(ruta), "%s/o.pub", dir);
+	if (stat(ruta, &st)) {
+		printf("  ✗ no hay dispositivo en %s\n", dir);
+		return 1;
+	}
+	if (!cargar_con(dir, "o", &probadas))
+		return 0;
+	/* Tras una actualización de dbx, el O previsto (resellar). */
+	if (!cargar_con(dir, "o_previsto", &probadas)) {
+		renombrar(dir, "o.pub", "o_anterior.pub");
+		renombrar(dir, "o.priv", "o_anterior.priv");
+		renombrar(dir, "o_previsto.pub", "o.pub");
+		renombrar(dir, "o_previsto.priv", "o.priv");
+		printf("  ✓ el O previsto pasa a ser O (el anterior queda como o_anterior)\n");
+		return 0;
+	}
 	printf("  ✗ no se ha podido cargar el secreto (%d aprobaciones locales probadas)\n", probadas);
 	/* Para depurar fallos intermitentes: los PCR antes de cerrar la fase. */
 	if (system("tpm2_pcrread sha256:7,11,14 2>/dev/null | sed 's/^/    /'") == -1)
 		printf("    (no se ha podido leer los PCR)\n");
 	return 1;
+}
+
+static int aprobar_uki(const char *dir, const char *ruta)
+{
+	size_t nk1, nk2, nu;
+	uint8_t *kpub = leer(dir, "k.pub", &nk1), *kpriv = leer(dir, "k.priv", &nk2);
+	uint8_t *uki = leer(ruta, NULL, &nu), local[TAM_LOCAL];
+	const char *nombre = strrchr(ruta, '/') ? strrchr(ruta, '/') + 1 : ruta;
+	struct signet_aprobar_uki a;
+	char dir_l[1024], fichero[512];
+
+	if (!kpub || !kpriv || !uki) {
+		printf("  ✗ falta el dispositivo o la UKI\n");
+		return 1;
+	}
+	a.k_pub = blob(kpub, nk1);
+	a.k_priv = blob(kpriv, nk2);
+	a.uki = (uintptr_t)uki;
+	a.tam_uki = nu;
+	a.local = (struct signet_blob){ (uintptr_t)local, 0, sizeof(local) };
+	if (ioctl(fd, SIGNET_IOC_APROBAR_UKI, &a)) {
+		printf("  ✗ %s: %s\n", nombre, motivo());
+		return 1;
+	}
+	snprintf(dir_l, sizeof(dir_l), "%s/locales", dir);
+	mkdir(dir_l, 0755);
+	snprintf(fichero, sizeof(fichero), "%s.apl", nombre);
+	escribir(dir_l, fichero, local, sizeof(local));
+	printf("  ✓ %s: %s\n", nombre, motivo());
+	return 0;
+}
+
+static int resellar(const char *dir)
+{
+	static uint8_t np[1024], npriv[1024];
+	size_t nk, no;
+	uint8_t *kpub = leer(dir, "k.pub", &nk), *opub = leer(dir, "o.pub", &no);
+	struct signet_resellar r;
+
+	if (!kpub || !opub) {
+		printf("  ✗ no hay dispositivo en %s\n", dir);
+		return 1;
+	}
+	r.k_pub = blob(kpub, nk);
+	r.o_pub = blob(opub, no);
+	r.nuevo_pub = (struct signet_blob){ (uintptr_t)np, 0, sizeof(np) };
+	r.nuevo_priv = (struct signet_blob){ (uintptr_t)npriv, 0, sizeof(npriv) };
+	if (ioctl(fd, SIGNET_IOC_RESELLAR, &r)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	if (r.nuevo_pub.len) {
+		escribir(dir, "o_previsto.pub", np, r.nuevo_pub.len);
+		escribir(dir, "o_previsto.priv", npriv, r.nuevo_priv.len);
+	}
+	printf("  ✓ %s\n", motivo());
+	return 0;
 }
 
 static void revocar(const char *ruta)
@@ -316,6 +418,10 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(argv[1], "convertir") && argc == 4)
 		return convertir(argv[2], argv[3]);
+	if (!strcmp(argv[1], "resellar") && argc == 3)
+		return resellar(argv[2]);
+	if (!strcmp(argv[1], "aprobar-uki") && argc == 4)
+		return aprobar_uki(argv[2], argv[3]);
 
 	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());

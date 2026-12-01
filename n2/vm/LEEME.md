@@ -40,26 +40,39 @@ Para simular una actualización:
 VERSION=2 n2/vm/construir.sh
 ```
 
+Con `SIN_APROBACION=1`, la UKI nueva no lleva aprobación de la autoridad: el
+dispositivo la aprueba él mismo (`signet-arranque aprobar-uki`), porque viene
+firmada por la fundación y lleva su versión en la sección `.signet`.
+
 ## Demostración completa
 
 ```bash
 n2/demo_vm.sh
 ```
 
-Empieza desde cero, con firmware y TPM nuevos, y hace unos doce arranques
-(unos 25 minutos):
+Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
+(unos 40 minutos):
 
-1. registra la MOK, pasando por MokManager con el puerto serie;
-2. aprovisiona el dispositivo y vende un estreno;
-3. lo reproduce con la UKI v1 y prueba los ataques desde dentro;
-4. **se actualiza a la UKI v2 sin perder la compra**;
-5. prueba los ataques que alteran el arranque.
+1. pone claves de Secure Boot propias (PK y KEK; db y dbx de Microsoft);
+2. registra la MOK, pasando por MokManager con el puerto serie;
+3. aprovisiona el dispositivo y vende un estreno;
+4. lo reproduce con la UKI v1 y prueba los ataques desde dentro;
+5. **se actualiza a la UKI v2 sin perder la compra**;
+6. prueba los ataques que alteran el arranque;
+7. simula un initramfs con systemd (fases medidas por systemd);
+8. **revoca la UKI v1 en dbx sin perder la compra** (el módulo vuelve a
+   sellar S para el PCR 7 nuevo) y comprueba que shim ya no la arranca;
+9. **la UKI v3 se autoaprueba**: firmada por la fundación, sin aprobación de
+   la autoridad; una firmada por otra clave o modificada, no.
 
 ## Piezas
 
 | Archivo | Papel |
 |---|---|
 | `consola.py` | Arranca QEMU y swtpm, muestra la consola serie, maneja MokManager, detecta cuándo shim rechaza la UKI y repara la cabecera de `altavoces.wav` |
+| `claves_firmware.sh`, `variables_ovmf.py` | PK y KEK propias para el firmware, con el db y el dbx de Microsoft sacados de `OVMF_VARS_4M.ms.fd` |
+| `revocar_en_dbx.sh` | Actualización de dbx con el hash Authenticode de una UKI, firmada con nuestra KEK |
+| `cambiar_cmdline.py` | Una UKI con un byte cambiado y la firma de antes (para la autoaprobación) |
 | `tareas/*.sh` | Lo que hace la VM en cada arranque, después de la fase de arranque. Se copia a `compartido/tarea.sh` |
 | `compartido/` | Carpeta compartida de lectura y escritura (9p): dispositivo, canción y `altavoces.wav`. Si existe `compartido/aprovisionar`, el initramfs aprovisiona |
 | `estado/` | Variables de OVMF (con la MOK registrada) y estado de swtpm. Un swtpm nuevo sale «de fábrica» (`n2/fabricar_tpm.sh`): EK P-256 con certificado del fabricante de pruebas, que es la raíz que lleva `signet.ko` |

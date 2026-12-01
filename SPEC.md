@@ -273,6 +273,17 @@ If PCR 7, 11 or 14 reads as all zeros at that point, the firmware did not
 measure the boot. The module MUST then refuse to provision or unseal, and
 the boot SHOULD be retried.
 
+If `systemd-pcrphase` has already measured `enter-initrd` (its log,
+`/run/log/systemd/tpm2-measure.log`, says so), the helper MUST NOT extend it
+again, and `leave-initrd` is left to systemd as well: extending them twice
+would break both the approval and systemd's own PCR 11 predictions. The
+module records PCR 11 at `enter-initrd` and refuses to play while it is
+unchanged, because that would mean nobody closed the phase.
+
+The kernel lockdown is raised to `confidentiality` by the helper (writing to
+securityfs, where it can only go up), so the UKI command line need not ask
+for it.
+
 ### 10.3 Authenticating the TPM
 
 All TPM commands that carry a secret (S, the content key) use sessions that
@@ -376,17 +387,61 @@ re-created, so rolling back is impossible.
 The module never signs the post-`leave-initrd` state. Approving it would
 reopen S to anything that runs after the initramfs.
 
-### 10.6 Kernel module interface (informative)
+**Self-approval.** A device MAY also approve a UKI by itself, with no SGA1
+record: the UKI must carry an Authenticode signature by the foundation key
+compiled into the module, and a `.signet` section containing
+`version=<decimal>`. With S loaded, the module:
+
+1. computes the UKI's Authenticode SHA-256 hash and checks that the PKCS#7
+   signature (`SpcIndirectDataContent`) covers exactly that hash and chains
+   to the foundation certificate;
+2. computes the PCR 11 value at `enter-initrd` as `systemd-stub` measures
+   it: for each section present, in the order `.linux`, `.osrel`, `.cmdline`,
+   `.initrd`, `.ucode`, `.splash`, `.dtb`, `.uname`, `.sbat`, `.pcrpkey`,
+   `.dtbauto`, `.hwids`, `.efifw`, an extend with `H(name || 0x00)` and
+   another with `H(first VirtualSize bytes of the section)`, then
+   `H("enter-initrd")`. UKIs with several profiles (`.profile`) are refused;
+3. signs the local approval SGL1 for that PCR 11 with threshold
+   `base + version`.
+
+The `.signet` section is covered by the signature but not measured, so it
+does not change PCR 11.
+
+### 10.6 Re-sealing after a `dbx` update
+
+A `dbx` update changes PCR 7 at the next boot, and O would no longer unseal.
+Before rebooting, with S loaded, the module re-seals S for the PCR 7 that
+there will be. It MUST NOT take that value from user space; it computes it:
+
+1. it replays PCR 7 (SHA-256 bank) from the firmware's TCG event log kept by
+   the kernel, and checks that the result equals the current PCR 7;
+2. it checks that the policy computed in software for the current PCR 7 and
+   14 equals O's authPolicy;
+3. it reads the current `dbx` from the firmware (runtime services) and, if
+   it differs from the one measured at boot, replays the log again with the
+   `dbx` event (`EV_EFI_VARIABLE_DRIVER_CONFIG`, digest of the whole
+   `UEFI_VARIABLE_DATA`) recomputed for the new contents;
+4. it creates O' with the same contents as O and the policy for the
+   predicted PCR 7 and the current PCR 14.
+
+The firmware only accepts `dbx` updates signed with a KEK, so root cannot
+make the module seal S to a PCR 7 of its choosing. At the next boot the
+helper tries O and then O'; if O' opens S, it replaces O.
+
+### 10.7 Kernel module interface (informative)
 
 The reference module exposes `/dev/signet` with these ioctls:
 
 - `ESTADO`: level, whether S is loaded, phase, measurement state, device ID
   and a reason string;
-- `ENTRAR`: extend `enter-initrd`;
+- `ENTRAR`: extend `enter-initrd`; `ENTRAR_SYSTEMD`: the same when systemd
+  has already measured it;
 - `APROVISIONAR`: create C, D, K and O and return their encrypted blobs;
 - `CARGAR`: unseal S with a local approval;
 - `CONVERTIR`: generic approval to local approval;
 - `REVOCAR`: apply an SGV1 record;
+- `RESELLAR`: return O' for the PCR 7 after a `dbx` update (10.6);
+- `APROBAR_UKI`: self-approve a UKI signed by the foundation (10.5);
 - `CERRAR`: extend `leave-initrd`;
 - `ABRIR`: D's blobs, the licence, the rules and the ALSA output.
 
@@ -423,12 +478,12 @@ decrypted audio.
 - **Trusted TPM roots** decide which TPMs are accepted at N2. They are a
   policy choice by whoever builds the module. Including a test root in a
   production build would let any emulator pass as a TPM.
-- **Responses not yet authenticated.** At N2, reads of PCRs and of the
-  counter C are not yet made through authenticated sessions. An active bus
-  attacker could make the module skip a revocation step or misjudge the
-  measurement check. Neither reveals S or a content key, because the TPM
-  enforces the actual values in the policies, but both should be closed by
-  reading through EK-salted HMAC sessions (section 13).
+- **Authenticated reads.** PCR values and the counter C are read through
+  EK-salted sessions (an audit session for `TPM2_PCR_Read`, owner
+  authorisation for `TPM2_NV_Read`), so a response altered on the bus fails
+  its HMAC check.
+- **The foundation key** signs UKIs that devices approve by themselves
+  (10.5). Like the authority key, it SHOULD be kept in an HSM.
 - **Denial of service** is always possible: deleting the blobs or the
   counter locks the device, which then needs re-provisioning. Recovering
   purchases after that requires the personal key (section 13).
@@ -440,9 +495,8 @@ decrypted audio.
 - A personal key with device pairing, so purchases survive the loss of a
   device, and the lending and resale protocol (`transferible`).
 - Distribution and revocation of label keys and of device keys.
-- Making revoked UKIs unbootable (SBAT or `dbx`), not only unable to unseal S.
-- Re-sealing O when PCR 7 changes for a legitimate reason (`dbx` updates).
-- Authenticated reads of PCRs and of the counter (section 12).
+- Re-sealing O for PCR 7 changes other than `dbx` (`db`, `KEK`, SBAT
+  policy), and for PCR 14 (MOK list) changes.
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.
 - Watermark robustness to lossy compression, resampling and collusion, and a

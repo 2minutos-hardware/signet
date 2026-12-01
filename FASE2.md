@@ -349,23 +349,22 @@ Corrección, en el diseño y no solo en la VM:
 ## Pendiente
 
 1. ~~Revocación de estados aprobados~~: hecho (contador NV, véase arriba).
-   Falta que las versiones revocadas tampoco arranquen (SBAT o dbx); hoy
-   arrancan, pero no abren S.
+   Y que no arranquen: con dbx (véase «Actualizaciones de dbx»), lo que
+   exige la KEK de la plataforma.
 2. ~~Usar las fases de systemd~~: hecho. Si el registro de systemd
    (`/run/log/systemd/tpm2-measure.log`) ya tiene `enter-initrd` en el PCR 11,
    `signet-arranque` usa `SIGNET_IOC_ENTRAR_SYSTEMD`: el módulo no extiende
    `enter-initrd` ni `leave-initrd` (lo hace systemd al salir del initrd), y
    no reproduce si el PCR 11 sigue como en `enter-initrd`, es decir, si nadie
    cerró la fase. En la VM se simula (pasos 12 y 13 de la demo).
-3. **Autoaprobación al estilo de secboot**, sin firma de la distribución. Con
-   UKI genéricas firmadas por la distribución, el módulo podría aprobar él
-   mismo cada UKI nueva: comprobar su firma de Secure Boot, calcular su
-   PCR 11 y firmarla con K. Ya existen K y el contador.
+3. ~~Autoaprobación al estilo de secboot~~: hecho (véase «Autoaprobación de
+   UKI»).
 4. ~~Subir el lockdown desde `signet-arranque`~~: hecho. Escribe
    `confidentiality` en `/sys/kernel/security/lockdown` (solo puede subir) y
    la UKI ya no lo lleva en la línea de órdenes.
-5. Cambios del PCR 7 (actualizaciones de `dbx`): volver a sellar solo O, con
-   la misma S, con el PCR 7 previsto a partir de las variables EFI firmadas.
+5. ~~Cambios del PCR 7 por actualizaciones de `dbx`~~: hecho (véase
+   «Actualizaciones de dbx»). Faltan los demás cambios del PCR 7 (db, KEK,
+   política SBAT) y los del PCR 14 (lista MOK).
 6. ~~Verificar la autenticidad de la clave primaria~~: hecho, con la EK y su
    certificado (véase «Autenticidad del TPM»). Los PCR y el contador se leen
    ya con sesiones con sal para la EK (el contador con autorización owner;
@@ -376,6 +375,63 @@ Corrección, en el diseño y no solo en la VM:
    `n1/LEEME.md`). OP-TEE se sembraba con el reloj del arranque; ahora, con
    RNDRRS.
 8. FLAC con cifrado selectivo; llave personal y emparejamiento.
+
+## Actualizaciones de dbx: volver a sellar sin perder las compras
+
+O está sellado al PCR 7, que mide entre otras cosas el dbx. Cuando llega una
+actualización de dbx (lista de prohibidos de Secure Boot, firmada por una
+KEK), el PCR 7 del siguiente arranque cambia y O ya no se abre: se perderían
+las compras. Antes de reiniciar, con S cargado, `signet-arranque resellar`
+pide al módulo un O' para el PCR 7 que habrá.
+
+El módulo no acepta ese PCR 7 del espacio de usuario (root es el
+adversario): lo calcula él (`signet_registro.c`).
+
+1. Repite el PCR 7 con el registro de eventos del firmware que guarda el
+   kernel (`chip->log`), y comprueba que da el PCR 7 real (leído con sesión
+   autenticada).
+2. Comprueba que la política calculada en software con los PCR 7 y 14 de
+   ahora es la authPolicy de O: así se sabe que el cálculo es bueno.
+3. Lee el dbx del firmware con `efivar_get_variable`. Si es distinto del que
+   se midió al arrancar, repite el registro con el evento de dbx rehecho
+   (SHA-256 de todo el `UEFI_VARIABLE_DATA`).
+4. Crea O' con S y la base, para el PCR 7 previsto y el PCR 14 de ahora.
+
+Root no puede inventarse un PCR 7: el firmware solo acepta un dbx firmado
+con una KEK. Al arrancar, `signet-arranque cargar` prueba O y luego O'; si
+O' abre S, pasa a ser O (el anterior queda como `o_anterior`).
+
+**En la VM:** para poder firmar actualizaciones de dbx hace falta una KEK
+propia. El firmware empieza en modo de configuración, y el primer arranque
+(paso 0b) escribe db y dbx de Microsoft (para que arranque el shim de
+Ubuntu), nuestra KEK junto a la de Microsoft y, por último, nuestra PK
+(`vm/claves_firmware.sh`, `vm/variables_ovmf.py`). En un PC real, ese papel
+lo tienen el fabricante y Microsoft. En la demo, la plataforma revoca la UKI
+v1 en dbx (`vm/revocar_en_dbx.sh`, con su hash Authenticode): el módulo
+vuelve a sellar, el arranque con la v2 abre S con O', y shim ya no arranca
+la v1.
+
+## Autoaprobación de UKI
+
+Con la autoridad, cada UKI necesita una aprobación firmada (SGA1) con su
+PCR 11, calculado con `systemd-measure`. Con la autoaprobación, basta con que
+la UKI venga firmada (Authenticode, la misma firma de Secure Boot) por la
+fundación, cuyo certificado va compilado en el módulo, y con su versión en
+una sección `.signet` (`version=N`). Con S cargado, `signet-arranque
+aprobar-uki DIR UKI.efi` pasa la UKI entera al módulo, que:
+
+1. calcula su hash Authenticode y comprueba con `verify_pkcs7_signature` que
+   la firma es de la fundación y cubre ese hash (`signet_uki.c`; el kernel
+   no exporta `verify_pefile_signature`, así que el hash lo hace el módulo);
+2. calcula su PCR 11 en `enter-initrd` como `systemd-stub` (comprobado contra
+   `systemd-measure`);
+3. firma con K la aprobación local con umbral base + versión.
+
+La sección `.signet` va firmada pero systemd-stub no la mide, así que no
+cambia el PCR 11. Una UKI firmada por otra clave, o con un byte cambiado,
+no se aprueba. `n2/pruebas/prueba_uki.c` comprueba en espacio de usuario el
+hash (contra `hash-to-efi-sig-list`), el PCR 11 (contra `systemd-measure`) y
+la firma.
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

@@ -1463,6 +1463,64 @@ fin:
 	return rc;
 }
 
+int sl_sellar_o(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO], u64 base,
+		const u8 politica[32], struct sl_blob *o_pub, struct sl_blob *o_priv)
+{
+	u8 pl[96], datos[SL_TAM_SECRETO + 8];
+	struct esc e = { pl, 0, sizeof(pl), 0 };
+	struct sesion s = { 0 };
+	int rc;
+
+	rc = sl_primaria(t);
+	if (rc)
+		return rc;
+	rc = iniciar_sesion(t, SE_HMAC, 1, &s);
+	if (rc)
+		goto fin;
+	/* El mismo O que al aprovisionar, con otra política. */
+	memcpy(datos, secreto, SL_TAM_SECRETO);
+	a_be64(datos + SL_TAM_SECRETO, base);
+	e16(&e, ALG_KEYEDHASH);
+	e16(&e, ALG_SHA256);
+	e32(&e, OBJ_FIXEDTPM | OBJ_FIXEDPARENT | OBJ_NODA);
+	e2b(&e, politica, 32);
+	e16(&e, ALG_NULL);
+	e16(&e, 0);
+	rc = crear(t, &s, 1, pl, e.n, NULL, 0, datos, sizeof(datos), o_pub, o_priv);
+	sl_borrar(datos, sizeof(datos));
+	if (!rc)
+		s.handle = 0;
+fin:
+	sl_vaciar(t, s.handle);
+	sl_soltar(t);
+	return rc;
+}
+
+int sl_politica_de_publica(const struct sl_blob *pub, u8 politica[32])
+{
+	struct lec l = { pub->datos, pub->n, 0, 0 };
+	const u8 *p;
+	u16 n;
+
+	l16(&l);			/* tamaño del TPM2B */
+	l16(&l);			/* tipo */
+	l16(&l);			/* nameAlg */
+	l32(&l);			/* atributos */
+	p = l2b(&l, &n);
+	if (l.mal || n != 32)
+		return -EINVAL;
+	memcpy(politica, p, 32);
+	return 0;
+}
+
+int sl_nombre_de_publica(const struct sl_blob *pub, u8 nombre[34])
+{
+	if (pub->n < 4 || (u16)(pub->datos[0] << 8 | pub->datos[1]) != pub->n - 2u)
+		return -EINVAL;
+	nombre_de(pub->datos + 2, pub->n - 2u, nombre);
+	return 0;
+}
+
 int sl_desprecintar(struct sl_tpm *t, const struct sl_pcrs *fase,
 		    const struct sl_pcrs *fijos,
 		    const struct sl_aprobacion_local *al,
@@ -1578,22 +1636,34 @@ int sl_convertir(struct sl_tpm *t, const struct sl_autoridad *a,
 		 const struct sl_blob *k_pub, const struct sl_blob *k_priv,
 		 struct sl_aprobacion_local *al)
 {
-	u8 resumen[32], pol[32], nombre_k[34];
-	u32 hk = 0;
+	u8 resumen[32];
 	int rc;
 
 	sl_mensaje_aprobacion(ap, resumen);
 	rc = firma_de_autoridad(t, a, resumen, ap->firma);
 	if (rc)
 		return rc;
+	return sl_aprobar_local(t, fase, secreto, base, ap->pcr, ap->version,
+				k_pub, k_priv, al);
+}
+
+int sl_aprobar_local(struct sl_tpm *t, const struct sl_pcrs *fase,
+		     const u8 secreto[SL_TAM_SECRETO], u64 base, const u8 pcr[32],
+		     u32 version, const struct sl_blob *k_pub,
+		     const struct sl_blob *k_priv, struct sl_aprobacion_local *al)
+{
+	u8 resumen[32], pol[32], nombre_k[34];
+	u32 hk = 0;
+	int rc;
+
 	rc = sl_primaria(t);
 	if (rc)
 		return rc;
 	rc = cargar(t, k_pub, k_priv, &hk, nombre_k);
 	if (rc)
 		goto fin;
-	memcpy(al->pcr, ap->pcr, 32);
-	al->umbral = base + ap->version;
+	memcpy(al->pcr, pcr, 32);
+	al->umbral = base + version;
 	sl_politica_local(fase, al->pcr, al->umbral, pol);
 	sl_sha256(pol, 32, resumen);
 	rc = firmar_k(t, hk, nombre_k, secreto, resumen, al->firma);

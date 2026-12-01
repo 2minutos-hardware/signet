@@ -6,8 +6,12 @@ prueba_nucleo: prueba_nucleo.c plat_usuario.c $(M)/signet_tpm.c $(M)/signet_marc
 		$(M)/signet_autoridad.h $(M)/signet_raices.h
 	$(CC) $(CFLAGS) -o $@ prueba_nucleo.c plat_usuario.c $(M)/signet_tpm.c $(M)/signet_marca.c $(M)/signet_id.c -lcrypto
 
+# Repetición del PCR 7 con un registro de eventos real (véase prueba_registro.c).
+prueba_registro: prueba_registro.c $(M)/signet_registro.c $(M)/signet_registro.h
+	$(CC) $(CFLAGS) -include string.h -o $@ prueba_registro.c $(M)/signet_registro.c -lcrypto
+
 clean:
-	rm -f prueba_nucleo
+	rm -f prueba_nucleo prueba_registro
 
 # La autoridad de prueba es la misma que usa la VM (n2/vm/claves).
 AUTORIDAD ?= ../vm/claves/autoridad.pem

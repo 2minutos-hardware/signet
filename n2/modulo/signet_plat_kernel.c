@@ -19,6 +19,7 @@
 #include "signet_plat.h"
 #include "signet_raices.h"
 #include "signet_tpm.h"
+#include "signet_uki.h"
 
 void sl_sha256(const u8 *datos, size_t n, u8 salida[32])
 {
@@ -29,6 +30,27 @@ void sl_hmac_sha256(const u8 *clave, size_t nclave, const u8 *datos, size_t n,
 		    u8 salida[32])
 {
 	hmac_sha256_usingrawkey(clave, nclave, datos, n, salida);
+}
+
+/* SHA-256 por partes (signet_uki.c: hash Authenticode de una UKI). */
+void *sl_sha256_crear(void)
+{
+	struct sha256_ctx *c = kmalloc(sizeof(*c), GFP_KERNEL);
+
+	if (c)
+		sha256_init(c);
+	return c;
+}
+
+void sl_sha256_mas(void *c, const u8 *datos, size_t n)
+{
+	sha256_update(c, datos, n);
+}
+
+void sl_sha256_acabar(void *c, u8 salida[32])
+{
+	sha256_final(c, salida);
+	kfree_sensitive(c);
 }
 
 int sl_aes128_bloque(const u8 clave[16], const u8 entrada[16], u8 salida[16])

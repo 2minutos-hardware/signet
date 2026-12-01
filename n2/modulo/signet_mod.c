@@ -21,6 +21,10 @@
  * audio se descifra, se marca con el ID del dispositivo y va directo a ALSA.
  * Véase FASE2.md.
  */
+#include <linux/key.h>
+#include <linux/verification.h>
+#include <linux/vmalloc.h>
+#include <linux/efi.h>
 #include <linux/cred.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -42,6 +46,9 @@
 #include "signet_autoridad.h"
 #include "signet_config.h"
 #include "signet_marca.h"
+#include "signet_registro.h"
+#include "signet_uki.h"
+#include "signet_fundacion.h"
 #include "signet_tpm.h"
 #include "signet_uapi.h"
 
@@ -312,6 +319,249 @@ static long op_cargar(struct signet_fd *f, void __user *arg)
 fin:
 	mutex_unlock(&global);
 libre:
+	kfree(b);
+	return rc;
+}
+
+/* dbx tal como lo tiene ahora el firmware (servicios de tiempo de ejecución). */
+static int leer_dbx(u8 **dbx, unsigned long *n)
+{
+	efi_guid_t guid = EFI_IMAGE_SECURITY_DATABASE_GUID;
+	efi_status_t st;
+	u32 atributos;
+	int rc;
+
+	*dbx = NULL;
+	*n = 0;
+	if (!efi_rt_services_supported(EFI_RT_SUPPORTED_GET_VARIABLE))
+		return -EOPNOTSUPP;
+	rc = efivar_lock();
+	if (rc)
+		return rc;
+	st = efivar_get_variable(L"dbx", &guid, &atributos, n, NULL);
+	if (st == EFI_NOT_FOUND) {
+		*n = 0;
+		rc = 0;
+	} else if (st != EFI_BUFFER_TOO_SMALL) {
+		rc = -EIO;
+	} else {
+		*dbx = kvmalloc(*n, GFP_KERNEL);
+		rc = !*dbx ? -ENOMEM :
+		     efivar_get_variable(L"dbx", &guid, &atributos, n, *dbx) ? -EIO : 0;
+	}
+	efivar_unlock();
+	return rc;
+}
+
+static long op_resellar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_resellar a;
+	struct sl_blob *b;		/* k_pub, o_pub, nuevo_pub, nuevo_priv */
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	u8 p7[32], p14[32], repetido[32], previsto[32], nombre_k[34];
+	u8 pol[32], pol_o[32], *dbx = NULL;
+	const u8 *reg, *medido;
+	size_t nreg, nmedido;
+	unsigned long ndbx;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	b = kcalloc(4, sizeof(*b), GFP_KERNEL);
+	if (!b)
+		return -ENOMEM;
+	rc = blob_de_usuario(&a.k_pub, &b[0]) ?: blob_de_usuario(&a.o_pub, &b[1]);
+	if (rc || sl_nombre_de_publica(&b[0], nombre_k) ||
+	    sl_politica_de_publica(&b[1], pol_o)) {
+		motivo(f, "petición mal formada");
+		rc = rc ?: -EINVAL;
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado: no se puede volver a sellar");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	reg = chip->log.bios_event_log;
+	nreg = reg ? (const u8 *)chip->log.bios_event_log_end - reg : 0;
+	rc = sl_leer_pcr(t, 7, p7) ?: sl_leer_pcr(t, 14, p14);
+	if (rc) {
+		motivo(f, "no se han podido leer los PCR (%s)", explicar_tpm(rc));
+		goto cerrar;
+	}
+	/* 1. El registro del firmware tiene que dar el PCR 7 real. */
+	if (!nreg || sl_registro_pcr(reg, nreg, 7, NULL, 0, repetido, &medido, &nmedido) ||
+	    memcmp(repetido, p7, 32)) {
+		motivo(f, nreg ? "el registro de eventos del firmware no da el PCR 7 real" :
+		       "el kernel no tiene el registro de eventos del firmware");
+		rc = -EBADMSG;
+		goto cerrar;
+	}
+	/* 2. El cálculo de la política, con los PCR de ahora, tiene que dar la de O. */
+	sl_politica_o(nombre_k, p7, p14, pol);
+	if (memcmp(pol, pol_o, 32)) {
+		motivo(f, "ese O no es de este dispositivo o no está sellado a estos PCR 7 y 14");
+		rc = -EINVAL;
+		goto cerrar;
+	}
+	/* 3. El dbx de ahora, del firmware; si no ha cambiado, no hay nada que hacer. */
+	rc = leer_dbx(&dbx, &ndbx);
+	if (rc) {
+		motivo(f, "no se ha podido leer dbx del firmware (%ld)", rc);
+		goto cerrar;
+	}
+	if (medido && ndbx == nmedido && !memcmp(dbx, medido, ndbx)) {
+		motivo(f, "dbx no ha cambiado desde el arranque: no hace falta volver a sellar");
+		a.nuevo_pub.len = a.nuevo_priv.len = 0;
+		rc = copy_to_user(arg, &a, sizeof(a)) ? -EFAULT : 0;
+		goto cerrar;
+	}
+	/* 4. PCR 7 previsto y otro O sellado para él. */
+	rc = sl_registro_pcr(reg, nreg, 7, dbx, ndbx, previsto, NULL, NULL);
+	if (!rc) {
+		sl_politica_o(nombre_k, previsto, p14, pol);
+		rc = sl_sellar_o(t, secreto, base, pol, &b[2], &b[3]);
+	}
+	if (rc) {
+		motivo(f, "no se ha podido volver a sellar: %s (0x%lx)", explicar_tpm(rc), rc);
+		goto cerrar;
+	}
+	rc = blob_a_usuario(&a.nuevo_pub, &b[2]) ?: blob_a_usuario(&a.nuevo_priv, &b[3]);
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "S sellado de nuevo para el PCR 7 del dbx nuevo (previsto: %*phN)",
+		       8, previsto);
+cerrar:
+	tpm_cerrar(t, chip);
+fin:
+	mutex_unlock(&global);
+libre:
+	kvfree(dbx);
+	kfree_sensitive(b);
+	return rc;
+}
+
+/* -- Autoaprobación de UKI ------------------------------------------------------ */
+#define MAX_UKI		(512u << 20)
+
+/* Comprueba la firma PKCS#7 de la UKI: hecha por la fundación y sobre su hash. */
+static int ver_hash_firmado(void *ctx, const void *datos, size_t n, size_t cab)
+{
+	const u8 *hash;
+
+	/* El kernel da el contenido sin su cabecera ASN.1 (como en mscode_parse,
+	 * hay que volver a ponerla para leer la SEQUENCE entera). */
+	if (sl_uki_hash_firmado((const u8 *)datos - cab, n + cab, &hash))
+		return -EBADMSG;
+	return memcmp(hash, ctx, 32) ? -EKEYREJECTED : 0;
+}
+
+static int firma_de_fundacion(const struct sl_uki *u)
+{
+	struct key *anillo;
+	key_ref_t r;
+	int i, rc;
+
+	anillo = keyring_alloc(".signet_fundacion", GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
+			       current_cred(), KEY_POS_ALL | KEY_USR_VIEW,
+			       KEY_ALLOC_NOT_IN_QUOTA, NULL, NULL);
+	if (IS_ERR(anillo))
+		return PTR_ERR(anillo);
+	for (i = 0; i < ARRAY_SIZE(signet_fundacion); i++) {
+		r = key_create_or_update(make_key_ref(anillo, true), "asymmetric", NULL,
+					 signet_fundacion[i].p, signet_fundacion[i].n,
+					 KEY_POS_ALL | KEY_USR_VIEW, KEY_ALLOC_NOT_IN_QUOTA);
+		if (!IS_ERR(r))
+			key_ref_put(r);
+	}
+	rc = verify_pkcs7_signature(NULL, 0, u->firma, u->nfirma, anillo,
+				    VERIFYING_KEXEC_PE_SIGNATURE, ver_hash_firmado,
+				    (void *)u->authenticode);
+	key_revoke(anillo);
+	key_put(anillo);
+	return rc;
+}
+
+static long op_aprobar_uki(struct signet_fd *f, void __user *arg)
+{
+	struct signet_aprobar_uki a;
+	struct sl_aprobacion_local al;
+	struct sl_uki u;
+	struct sl_blob *b;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fase;
+	u8 buf[SL_TAM_LOCAL];
+	u8 *pe = NULL;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	if (!a.tam_uki || a.tam_uki > MAX_UKI || a.local.cap < SL_TAM_LOCAL) {
+		motivo(f, "petición mal formada");
+		return -EINVAL;
+	}
+	b = kcalloc(2, sizeof(*b), GFP_KERNEL);
+	pe = vmalloc(a.tam_uki);
+	rc = !b || !pe ? -ENOMEM : blob_de_usuario(&a.k_pub, &b[0]) ?:
+	     blob_de_usuario(&a.k_priv, &b[1]) ?:
+	     copy_from_user(pe, u64_to_user_ptr(a.uki), a.tam_uki) ? -EFAULT : 0;
+	if (rc)
+		goto libre;
+	if (sl_uki_examinar(pe, a.tam_uki, &u)) {
+		motivo(f, "no es una UKI que se pueda aprobar (PE32+ firmada, con sección .signet "
+		       "y sin perfiles)");
+		rc = -EINVAL;
+		goto libre;
+	}
+	rc = firma_de_fundacion(&u);
+	if (rc) {
+		motivo(f, "la UKI no está firmada por la fundación (%ld)", rc);
+		rc = -EKEYREJECTED;
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado: no se puede aprobar nada");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	signet_pcrs_fase(&fase);
+	rc = sl_aprobar_local(t, &fase, secreto, base, u.pcr11, u.version, &b[0], &b[1], &al);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "no se ha podido firmar la aprobación local: %s (0x%lx)",
+		       explicar_tpm(rc), rc);
+		rc = -EACCES;
+		goto fin;
+	}
+	sl_escribir_local(&al, buf);
+	a.local.len = SL_TAM_LOCAL;
+	if (copy_to_user(u64_to_user_ptr(a.local.ptr), buf, SL_TAM_LOCAL) ||
+	    copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	else
+		motivo(f, "UKI v%u aprobada por el propio dispositivo (firma de la fundación; "
+		       "PCR 11: %*phN)", u.version, 8, u.pcr11);
+fin:
+	mutex_unlock(&global);
+libre:
+	vfree(pe);
 	kfree(b);
 	return rc;
 }
@@ -924,6 +1174,12 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case SIGNET_IOC_ENTRAR_SYSTEMD:
 		rc = op_entrar(f, true);
 		break;
+	case SIGNET_IOC_RESELLAR:
+		rc = op_resellar(f, p);
+		break;
+	case SIGNET_IOC_APROBAR_UKI:
+		rc = op_aprobar_uki(f, p);
+		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);
 		break;
@@ -1003,4 +1259,6 @@ MODULE_LICENSE("GPL");
  * en los kernels de distribución). Con modprobe se carga antes; un initramfs
  * que use insmod tiene que incluirla él (véase n2/vm/construir.sh). */
 MODULE_SOFTDEP("pre: ecdsa_generic");
+/* efivar_get_variable: dbx actual para volver a sellar (SIGNET_IOC_RESELLAR). */
+MODULE_IMPORT_NS("EFIVAR");
 MODULE_DESCRIPTION("Reproductor .signet de nivel N2 (prototipo)");

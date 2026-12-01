@@ -33,6 +33,9 @@ titulo "0. Firmware y TPM nuevos; UKI v1 y signet.ko firmados"
 rm -rf "$VM/estado" "$C"
 "$VM/construir.sh" | tail -1
 
+titulo "0b. El fabricante pone sus claves de Secure Boot (PK y KEK propias; db y dbx de Microsoft)"
+vm claves_firmware.sh
+
 titulo "1. La fundación registra su clave (MOK) para firmar signet.ko y las UKI"
 vm registrar_mok.sh --clave-mok signet-n2 --instalacion
 
@@ -115,5 +118,31 @@ titulo "13. ATAQUE: un initramfs con systemd que no cierra la fase (sin leave-in
 echo sin-salida > "$C/simular_systemd"
 vm arranque_alterado.sh
 rm -f "$C/simular_systemd"
+
+titulo "14. La plataforma revoca la UKI v1 en dbx; antes de reiniciar, el módulo vuelve a sellar S"
+"$VM/revocar_en_dbx.sh" "$U/uki_v1.efi" "$C/dbx_uki_v1.auth"
+vm actualizar_dbx.sh
+
+titulo "15. Arranque tras la actualización: el PCR 7 ha cambiado, y S se abre con el O previsto"
+vm arranque_alterado.sh
+
+titulo "16. ATAQUE: arrancar la UKI v1, que ahora está en dbx"
+vm arranque_alterado.sh --uki "$U/uki_v1.efi" --tiempo 120
+
+titulo "17. AUTOAPROBACIÓN: la UKI v3 llega firmada por la fundación, sin aprobación de la autoridad"
+SIN_APROBACION=1 VERSION=3 "$VM/construir.sh" | tail -1
+echo "  Aprobaciones de la autoridad: $(ls "$C/aprobaciones" | tr '\n' ' ')(ninguna para la v3)"
+cp "$U/uki_v3.efi" "$C/uki_v3.efi"
+# Para los ataques: la misma UKI firmada por otra clave, y con un byte cambiado.
+cp "$U/uki_v3.efi" "$C/uki_atacante.efi"
+sbattach --remove "$C/uki_atacante.efi" >/dev/null
+sbsign --key "$VM/claves/atacante.key" --cert "$VM/claves/atacante.pem" \
+  --output "$C/uki_atacante.efi" "$C/uki_atacante.efi" 2>/dev/null
+python3 "$VM/cambiar_cmdline.py" "$U/uki_v3.efi" "$C/uki_modificada.efi"
+echo "  Con el sistema aún en la UKI v2, el módulo aprueba la v3 él mismo:"
+vm autoaprobar.sh --uki "$U/uki_v2.efi"
+echo
+echo "  Arranque con la UKI v3:"
+vm arranque_alterado.sh
 
 titulo "Fin"

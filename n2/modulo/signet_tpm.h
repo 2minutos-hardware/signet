@@ -154,6 +154,17 @@ int sl_desprecintar(struct sl_tpm *t, const struct sl_pcrs *fase,
 		    const struct sl_blob *o_pub, const struct sl_blob *o_priv,
 		    u8 secreto[SL_TAM_SECRETO], u64 *base);
 
+/*
+ * Crea otro O con S y la base para la política dada (la de un PCR 7 previsto,
+ * véase signet_registro.h). Necesita S.
+ */
+int sl_sellar_o(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO], u64 base,
+		const u8 politica[32], struct sl_blob *o_pub, struct sl_blob *o_priv);
+/* La authPolicy de un objeto (su TPM2B_PUBLIC). */
+int sl_politica_de_publica(const struct sl_blob *pub, u8 politica[32]);
+/* Nombre de un objeto: nameAlg (SHA-256) || H(área pública). */
+int sl_nombre_de_publica(const struct sl_blob *pub, u8 nombre[34]);
+
 /* Comprueba una aprobación genérica de la autoridad y la convierte en local
  * (umbral = base + versión, firmada por K). Necesita S. */
 int sl_convertir(struct sl_tpm *t, const struct sl_autoridad *a,
@@ -161,6 +172,13 @@ int sl_convertir(struct sl_tpm *t, const struct sl_autoridad *a,
 		 u64 base, const struct sl_aprobacion *ap,
 		 const struct sl_blob *k_pub, const struct sl_blob *k_priv,
 		 struct sl_aprobacion_local *al);
+
+/* Firma con K la aprobación local (pcr, base + versión), sin pasar por la
+ * autoridad: para las UKI que el módulo aprueba él mismo. Necesita S. */
+int sl_aprobar_local(struct sl_tpm *t, const struct sl_pcrs *fase,
+		     const u8 secreto[SL_TAM_SECRETO], u64 base, const u8 pcr[32],
+		     u32 version, const struct sl_blob *k_pub,
+		     const struct sl_blob *k_priv, struct sl_aprobacion_local *al);
 
 /* Comprueba una revocación de la autoridad y sube el contador hasta
  * base + hasta (nunca lo baja). Necesita S. Devuelve el valor final. */
