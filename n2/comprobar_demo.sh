@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Comprueba el registro de n2/demo_vm.sh: que han salido los resultados clave
+# de cada paso y que ningún ataque ha funcionado ("‼"). Para GitHub Actions,
+# donde la demo tiene que fallar si algo no sale como debe.
+#
+#   n2/demo_vm.sh 2>&1 | tee demo.log
+#   n2/comprobar_demo.sh demo.log
+set -uo pipefail
+L="$1"
+fallos=0
+
+hay() {   # mínimo  descripción  texto
+  local n
+  n=$(grep -acF -- "$3" "$L")
+  if (( n >= $1 )); then
+    echo "  ✓ $2"
+  else
+    echo "  ✗ $2 (esperaba «$3» al menos $1 veces; hay $n)"
+    fallos=$((fallos + 1))
+  fi
+}
+no_hay() {   # descripción  texto
+  if grep -aqF -- "$2" "$L"; then
+    echo "  ✗ $1:"; grep -aF -- "$2" "$L" | head -5 | sed 's/^/      /'
+    fallos=$((fallos + 1))
+  else
+    echo "  ✓ $1"
+  fi
+}
+
+echo "Comprobación de la demo N2:"
+hay 1 "aprovisiona el dispositivo" "✓ dispositivo aprovisionado"
+hay 4 "reproduce (pasos 4, 11, 12, 15, 17)" "tramas enviadas cifradas al kernel"
+hay 2 "la marca sale en los altavoces y tras la grabación" "MARCA ENCONTRADA"
+hay 1 "se convierte la aprobación de la v2" "aprobación de la versión 2 convertida en local"
+hay 1 "se aplica la revocación de la v1" "✓ revocadas las versiones anteriores a la 2"
+hay 1 "la v1 revocada no abre S" "esa aprobación está revocada"
+hay 1 "la loopback no se acepta como salida" "salida no permitida"
+hay 1 "systemd sin leave-initrd: no reproduce" "la fase de arranque sigue abierta"
+hay 1 "dbx: el módulo vuelve a sellar S" "S sellado de nuevo para el PCR 7"
+hay 1 "dbx: el O previsto abre S tras reiniciar" "el O previsto pasa a ser O"
+hay 2 "shim rechaza la UKI sin firmar y la v1 en dbx" "shim se niega a arrancar la UKI"
+hay 1 "autoaprobación de la UKI v3" "UKI v3 aprobada por el propio dispositivo"
+hay 1 "la UKI v3 abre S con su aprobación propia" "aprobación de la versión 3; falta cerrar la fase"
+hay 1 "UKI del atacante: no se autoaprueba" "uki_atacante.efi: la UKI no está firmada"
+hay 1 "UKI modificada: no se autoaprueba" "uki_modificada.efi: la UKI no está firmada"
+no_hay "ningún ataque ha funcionado" "‼"
+no_hay "nadie ha robado la clave" "CLAVE ROBADA"
+
+if (( fallos )); then
+  echo "Fallos: $fallos"
+  exit 1
+fi
+echo "Todo como debe."

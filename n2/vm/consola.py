@@ -26,6 +26,9 @@ ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\r")
 ABAJO, INTRO = b"\x1b[B", b"\r"
 # shim dibuja el aviso en un cuadro: entre palabras puede haber cualquier espacio.
 RECHAZO_SHIM = re.compile(rb"Verification\s+failed|Security\s+Violation")
+# En máquinas más lentas (GitHub Actions: KVM anidado) todos los tiempos se
+# multiplican por esto: límite del arranque, silencio y pausas de MokManager.
+ESCALA = float(os.environ.get("SIGNET_ESCALA_TIEMPO", "1"))
 
 
 def _swtpm(estado):
@@ -132,6 +135,7 @@ def main():
     p.add_argument("--tiempo", type=int, default=300)
     p.add_argument("--registro", default=os.path.join(VM, "compartido", "consola.log"))
     a = p.parse_args()
+    a.tiempo = int(a.tiempo * ESCALA)
     if not a.vars:
         a.vars = "OVMF_VARS_sin_secureboot.fd" if a.sin_secureboot else "OVMF_VARS.fd"
 
@@ -221,12 +225,14 @@ def arrancar(a):
             # Las teclas se envían cuando la pantalla deja de redibujarse.
             # La cuenta atrás de MokManager redibuja la pantalla cada segundo: la
             # primera tecla va enseguida; las demás, con la pantalla quieta.
-            espera = 0.5 if mok.paso <= 1 else 2.0
+            # La primera no se escala: con la cuenta atrás redibujando cada
+            # segundo, una espera de 1 s no llegaría nunca.
+            espera = 0.5 if mok.paso <= 1 else 2.0 * ESCALA
             if pendiente and time.time() - ultimo > espera:
                 qemu.stdin.write(pendiente.pop(0))
                 qemu.stdin.flush()
                 ultimo = time.time()
-            if not vivo and time.time() - ultimo > 30:
+            if not vivo and time.time() - ultimo > 30 * ESCALA:
                 break
     if qemu.poll() is None:
         if vivo and not parado:

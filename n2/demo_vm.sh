@@ -100,7 +100,7 @@ b = bytearray(open(sys.argv[1], "rb").read())
 b[b.find(b"Reproductor .signet")] ^= 0x20
 open(sys.argv[2], "wb").write(b)
 PY
-"/lib/modules/$(uname -r)/build/scripts/sign-file" sha512 "$VM/claves/atacante.key" \
+"/lib/modules/${KVER:-$(uname -r)}/build/scripts/sign-file" sha512 "$VM/claves/atacante.key" \
   "$VM/claves/atacante.pem" "$C/signet_atacante.ko"
 # Sobre una copia del firmware, para no estropear la VM de la demo.
 vm mok_atacante.sh --vars OVMF_VARS_atacante.fd --clave-mok atacante

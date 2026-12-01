@@ -1,0 +1,85 @@
+# La demostración N2 completa en una VM (n2/demo_vm.sh): Secure Boot con claves
+# propias, MOK, UKI, signet.ko, TPM con EK certificada, actualizaciones,
+# revocación, dbx, autoaprobación y los ataques. Tarda alrededor de una hora.
+#
+# Corre en un contenedor de Ubuntu 26.10 (el kernel 7.3 con el que se compila
+# y arranca la VM) con /dev/kvm del runner. No usa secretos: todas las claves
+# de prueba (fundación, autoridad, fabricante de TPM, PK y KEK) se crean en
+# cada ejecución y se tiran al acabar. Las actions van fijadas por su hash.
+name: Demo N2 (VM)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "n2/**"
+      - "signet/**"
+      - ".github/workflows/n2-vm.yml"
+  schedule:
+    - cron: "17 3 * * 1"   # cada lunes: por si cambian los paquetes de Ubuntu
+
+permissions:
+  contents: read
+
+concurrency:
+  group: n2-vm
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    container:
+      image: ubuntu:26.10
+      options: --device /dev/kvm
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # KVM anidado: más lento que en un equipo de verdad.
+      SIGNET_ESCALA_TIEMPO: "2"
+    steps:
+      - name: Paquetes
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends \
+            ca-certificates git build-essential kmod openssl libssl-dev \
+            python3 python3-cryptography python3-numpy python3-pefile \
+            qemu-system-x86 ovmf-generic shim-signed grub-efi-amd64-signed mokutil \
+            systemd-ukify systemd-boot-efi systemd-tpm sbsigntool efitools \
+            swtpm swtpm-tools gnutls-bin tpm2-tools libtss2-tcti-swtpm0t64 \
+            libtss2-tcti-device0t64 busybox zstd cpio e2fsprogs util-linux
+          # El kernel de la VM: imagen, módulos y cabeceras de la versión actual
+          # (sin el metapaquete, que arrastra linux-firmware).
+          V=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+          V=${V#linux-image-}
+          apt-get install -y -q --no-install-recommends \
+            "linux-image-$V" "linux-modules-$V" "linux-headers-$V"
+          echo "KVER=$V" >> "$GITHUB_ENV"
+          ls -l /dev/kvm
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Kernel para la VM
+        run: |
+          mkdir -p n2/vm/esp
+          install -m 644 "/boot/vmlinuz-$KVER" n2/vm/esp/vmlinuz
+
+      - name: Demostración N2
+        run: n2/demo_vm.sh 2>&1 | tee demo_n2.log
+
+      - name: Comprobación
+        run: n2/comprobar_demo.sh demo_n2.log
+
+      - name: Registros
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registros-n2
+          path: |
+            demo_n2.log
+            n2/vm/compartido/consola.log
+          if-no-files-found: ignore
