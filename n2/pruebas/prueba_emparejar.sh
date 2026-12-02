@@ -13,6 +13,7 @@ D="${1:-$AQUI/salida_emparejar}"
 PL=2401
 PB=2405
 PR=2409
+PN=2413
 AUTORIDAD="$N2/vm/claves/autoridad.pem"
 rm -rf "$D"; mkdir -p "$D"/{L,B,tpm_L,tpm_B}
 make -s -C "$AQUI" prueba_nucleo
@@ -32,7 +33,7 @@ arranque() {   # puerto estado: reinicio del TPM, la UKI medida y enter-initrd
   $N "$1" extender uki-v1
   $N "$1" extender enter-initrd
 }
-trap 'parar $PL; parar $PB; parar $PR' EXIT
+trap 'parar $PL; parar $PB; parar $PR; parar $PN' EXIT
 titulo() { echo; echo "━━━ $* ━━━"; }
 debe_fallar() { if "$@"; then echo "  ‼ ERROR: esto debería haber fallado"; exit 1; else echo "  ✓ ha fallado, como debía"; fi; }
 hsm() { sha256sum "$D/master/hsm/clave_contenido" | cut -c1-64; }
@@ -55,7 +56,14 @@ from signet import formato
 d = sys.argv[1]
 open(f"{d}/publica.pem", "wb").write(formato.publica_pem_de_tpm(open(f"{d}/d.pub", "rb").read()))
 PY
-$S vender "$D/master" --discografica "$D/disco" --publica "$D/L/publica.pem" -o "$D/c.signet"
+$S dueno "$D/ana" | sed 's/^/  /'
+$S dueno "$D/luis" >/dev/null
+$S vender "$D/master" --discografica "$D/disco" --publica "$D/L/publica.pem" -o "$D/c.signet" \
+  --dueno "$D/ana" --k "$D/L/k.pub"
+echo "  Y una segunda canción, también de Ana:"
+$S masterizar "$D/original.wav" -o "$D/master2" --titulo "Segunda" --nivel-minimo N2 >/dev/null
+$S vender "$D/master2" --discografica "$D/disco" --publica "$D/L/publica.pem" -o "$D/c2.signet" \
+  --dueno "$D/ana" --k "$D/L/k.pub"
 python3 - "$D" <<'PY'
 import sys
 from signet import formato
@@ -208,6 +216,9 @@ $N $PL arrancar "$D/L" -g "$D/R" "$D/recibo_corto.bin" >/dev/null && echo "  (de
 titulo "16. VENTA: R pasa a tener su original; Ana ya no"
 atestar_r
 transferir venta 0 "$D/vendida.bin"
+echo "  Luis lleva el registro de la venta (firmado por la llave de Ana) a la tienda:"
+$S registrar-transferencia "$D/vendida.bin.reg" --discografica "$D/disco" \
+  --licencia "$D/vendida.bin" --dueno "$D/luis" --k "$D/R/k.pub"
 abre $PR "$D/R" "$D/vendida.bin" && echo "  ✓ R la abre: es suya"
 echo "  Ana ya no la abre:"
 debe_fallar abre $PL "$D/L" "$D/licencia.bin"
@@ -221,26 +232,58 @@ titulo "17. PIN: sin él, o equivocado, la llave no empareja; tres fallos la blo
 $N - reto "$D/B" "$D/reto_p.bin" >/dev/null
 arranque $PB "$D/tpm_B"
 $N $PB arrancar "$D/B" -a "$D/reto_p.bin" 1 "$D/atest_p.bin" >/dev/null
-emparejar_con_pin() {   # PIN
-  arranque $PL "$D/tpm_L"
-  SIGNET_PIN="$1" $N $PL arrancar "$D/L" -e "$D/reto_p.bin" "$D/B" 1 "$D/atest_p.bin" \
-    "$D/licencia_r_falsa.bin" "$D/reglas.bin" "$D/copia_p.bin"
-}
-cp "$D/licencia.bin" "$D/licencia_r_falsa.bin"
-echo "  Sin PIN:"
-debe_fallar emparejar_con_pin ""
-echo "  Con PIN equivocado (el segundo y el tercer fallo):"
-debe_fallar emparejar_con_pin 1111
-debe_fallar emparejar_con_pin 2222
-echo "  Ahora, ni con el PIN bueno: hay que esperar un minuto (reloj del TPM)"
-debe_fallar emparejar_con_pin 2468
-sleep 61
-echo "  Un minuto después, con el PIN bueno, el PIN ya pasa:"
-emparejar_con_pin 2468 > "$D/p.txt" 2>&1 || true
-if grep -q "^PIN:" "$D/p.txt"; then echo "  ‼ ERROR: el PIN bueno no pasa"; exit 1; fi
-echo "  ✓ el PIN pasa (lo que falla después es otra cosa: $(grep -a "copiar" "$D/p.txt" | cut -d: -f2-))"
+arranque $PL "$D/tpm_L"
+echo "  Emparejar sin PIN:"
+SIGNET_PIN= debe_fallar $N $PL arrancar "$D/L" -e "$D/reto_p.bin" "$D/B" 1 "$D/atest_p.bin" \
+  "$D/licencia.bin" "$D/reglas.bin" "$D/copia_p.bin"
+echo "  Dos PIN equivocados más, el bueno durante el bloqueo, y el bueno un minuto"
+echo "  después (el TPM sigue encendido: la espera va con su reloj):"
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -k 1111 -k 2222 -k 2468 -w 61 -k 2468 | grep "^PIN" | sed 's/^/  /' | tee "$D/p.txt"
+grep -q "PIN 2222: demasiados\|PIN 2222: PIN equivocado" "$D/p.txt" && \
+  grep -q "PIN 2468: demasiados" "$D/p.txt" && grep -q "PIN 2468: correcto" "$D/p.txt" && \
+  echo "  ✓ tres fallos bloquean, y la espera termina" || { echo "  ‼ ERROR: el bloqueo del PIN no va como debe"; exit 1; }
 
-titulo "18. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
+titulo "18. Ana pierde su llave: con su frase, la tienda le devuelve lo que sigue siendo suyo"
+mkdir -p "$D/N" "$D/tpm_N"
+"$N2/fabricar_tpm.sh" "$D/tpm_N" >/dev/null
+arranque $PN "$D/tpm_N"; $N $PN aprovisionar "$D/N" "$D/v1.apr" >/dev/null
+python3 - "$D/N" <<'PY2'
+import sys
+from signet import formato
+d = sys.argv[1]
+open(f"{d}/publica.pem", "wb").write(formato.publica_pem_de_tpm(open(f"{d}/d.pub", "rb").read()))
+PY2
+echo "  Con una frase mal copiada:"
+debe_fallar $S recuperar --discografica "$D/disco" --frase "$(sed 's/^./Z/' "$D/ana/frase.txt")" \
+  --publica "$D/N/publica.pem" --k "$D/N/k.pub" -o "$D/recuperadas"
+echo "  Con la frase de Ana:"
+$S recuperar --discografica "$D/disco" --frase-archivo "$D/ana/frase.txt" \
+  --publica "$D/N/publica.pem" --k "$D/N/k.pub" -o "$D/recuperadas"
+python3 - "$D" <<'PY2'
+import glob, sys
+from signet import formato
+d = sys.argv[1]
+r = glob.glob(f"{d}/recuperadas/*.signet")
+assert len(r) == 1, r                    # solo la segunda: la primera la vendió
+cab, tramas, _, _ = formato.leer(r[0])
+open(f"{d}/rec.bin", "wb").write(formato.unb64(cab["licencia"]["clave_envuelta"]))
+open(f"{d}/reglas2.bin", "wb").write(formato.reglas_binarias(cab, len(tramas)))
+print(f"  (recuperada: «{cab['metadatos']['titulo']}»)")
+PY2
+arranque $PN "$D/tpm_N"
+$N $PN arrancar "$D/N" -l "$D/rec.bin" "$D/reglas2.bin" > "$D/a.txt"
+grep -q "$(sha256sum "$D/master2/hsm/clave_contenido" | cut -c1-64)" "$D/a.txt" && \
+  echo "  ✓ la llave nueva la abre (es la clave de la segunda canción)"
+echo "  Las revocaciones que publica la tienda:"
+$S revocaciones --discografica "$D/disco"
+
+titulo "19. Robo: Luis revoca su llave robada; Ana no puede revocar la de Luis"
+ID_R=$($N - id "$D/R")
+debe_fallar $S revocar-llave --discografica "$D/disco" --frase-archivo "$D/ana/frase.txt" --dispositivo "$ID_R"
+$S revocar-llave --discografica "$D/disco" --frase-archivo "$D/luis/frase.txt" --dispositivo "$ID_R"
+
+titulo "20. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
 echo "  (root crea su D y su K en el TPM de verdad de B y las atestigua él mismo;"
 echo "   si colara, descifraría la copia con su D: la clave de la canción en claro)"
 arranque $PB "$D/tpm_B"

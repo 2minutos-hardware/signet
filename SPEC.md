@@ -502,8 +502,9 @@ own TPM (steps 18 to 21 of `n2/demo_vm.sh`), and in the TPM core with two
 swtpm devices (`n2/pruebas/prueba_emparejar.sh`). So do the pairing table,
 copy serials, released copies, receipts and unpairing (13.4), and lending
 and resale (13.5; resale is in steps 22 and 23 of the VM demo, loans in the
-core test), and the owner's PIN (13.1). The owner identity `T`, recovery and
-theft are described so that they can be criticised before they are built.
+core test), the owner's PIN (13.1), and recovery and theft through the
+store (13.6, in the reference store and the core test). What remains is
+listed in 13.6 and section 14.
 
 A purchase that only plays on one device is not ownership. The owner needs to
 play it on all their devices, keep it when a device breaks, and lend or sell
@@ -679,15 +680,29 @@ In the reference module:
   elsewhere, and the key can unpair it without a receipt. That spends one of
   a limited number of "unpairings without a receipt" (4 in the reference),
   so it cannot be used to get unlimited devices.
-- **Losing the key device:** the recovery seed restores `T` on a new key
-  device. The store, if the owner wants it (internet is optional), re-sells
-  the owner's purchases to the new key on proof of `T`. Without the store,
-  any paired device MAY be promoted to key: it holds copies of everything
-  that was paired to it, and the owner proves ownership with `T`.
-- **Theft:** without the PIN the key is useless. The new key signs, with
-  `T`, a dated revocation of the old key device. Stores and other keys refuse
-  transfers from it, and a leak with its watermark after that date points at
-  the thief, not at the owner.
+- **Losing the key device:** the owner proves `T` with the recovery phrase
+  and the store re-sells to the new key device what is still the owner's,
+  and publishes a signed revocation of the old key device. This needs
+  internet once, and the store has to know who owns each purchase: it
+  records the owner and the buying key's K at each sale, and when one key
+  sells to another it signs a **transfer record** with its K
+  (`"SGT1" || purchase || from ID || to ID || counter || kind || duration ||
+  signature`), which the buyer takes to the store. Otherwise the seller
+  could sell offline and then recover the same purchase by claiming a lost
+  key. (Decided: recovery goes through the store; an offline backup key
+  would leave the purchase duplicated if the "lost" key reappears.)
+- **Theft:** without the PIN the key cannot pair or transfer. With the
+  phrase, the owner asks the store for a dated revocation of the stolen key
+  device. A leak with its watermark after that date points at the thief,
+  not at the owner.
+- **Applying revocations:** the store's revocation list travels with
+  purchases and updates, as on Blu-ray. In the reference code the store
+  publishes and verifies it, but keys do not yet refuse transfers from
+  revoked key devices: that needs a store key that the module trusts.
+
+The reference store (`signet/tienda.py`) keeps `T` as an Ed25519 key derived
+from a 32-byte seed. The phrase is that seed in Crockford base32, 52
+characters plus a check character, in groups of four.
 
 ## 14. Not yet specified
 

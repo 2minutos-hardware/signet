@@ -3201,9 +3201,10 @@ static void etiqueta_prestamo(const u8 *reglas, size_t n, const u8 serie[8],
 
 int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		  const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		  const struct sl_blob *k_pub, const struct sl_blob *k_priv,
 		  const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
 		  const struct sl_blob *d_pub_r, int tipo, u64 duracion_ms,
-		  u8 *salida, size_t *nsalida)
+		  u8 *salida, size_t *nsalida, u8 registro[SL_TAM_REGISTRO])
 {
 	struct sl_estado *e = estado_de(t);
 	u8 compra[16], serie[8], id_r[8], dur[8], et[SL_TAM_ETIQUETA], et_r[33], clave[64];
@@ -3267,7 +3268,33 @@ int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		memcpy(salida + SL_TAM_COPIA, dur, 8);
 		*nsalida = SL_TAM_PRESTAMO;
 	}
-	return 0;
+	/* El registro para la tienda, firmado por K. */
+	{
+		u8 id_l[8], m[20 + 52], resumen[32], nombre_k[34];
+		u32 hk = 0;
+
+		memset(registro, 0, SL_TAM_REGISTRO);
+		memcpy(registro, "SGT1", 4);
+		memcpy(registro + 4, compra, 16);
+		if (sl_id_binario(d_pub, id_l))
+			return -EINVAL;
+		memcpy(registro + 20, id_l, 8);
+		memcpy(registro + 28, id_r, 8);
+		a_be64(registro + 36, c + 1);
+		registro[44] = (u8)tipo;
+		memcpy(registro + 48, dur, 8);
+		memcpy(m, "signet-transferencia", 20);
+		memcpy(m + 20, registro + 4, 52);
+		sl_sha256(m, sizeof(m), resumen);
+		rc = sl_primaria(t);
+		if (!rc)
+			rc = cargar(t, k_pub, k_priv, &hk, nombre_k);
+		sl_soltar(t);
+		if (!rc)
+			rc = firmar_k(t, hk, nombre_k, secreto, resumen, registro + 56);
+		sl_vaciar(t, hk);
+	}
+	return rc;
 }
 
 int sl_recoger(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
@@ -3357,10 +3384,21 @@ static int pin_comprobar_en(struct sl_tpm *t, const u8 secreto[32], struct sl_es
 	rc = sl_reloj(t, &ahora, &reset, &restart, &seguro);
 	if (rc)
 		return rc;
-	/* El reloj puede volver atrás tras un corte: se usa el mayor visto. */
+	/*
+	 * El reloj del TPM puede volver atrás (tras un corte, o en un TPM que lo
+	 * reinicia al arrancar): entonces la espera que quedaba se cuenta desde el
+	 * valor nuevo. Volver atrás no la acorta, y tampoco la hace eterna.
+	 */
 	visto = be64(e->pin_visto);
-	if (ahora > visto)
-		visto = ahora;
+	if (ahora < visto) {
+		u64 hasta = be64(e->bloqueado_hasta);
+
+		if (hasta > visto)
+			a_be64(e->bloqueado_hasta, ahora + (hasta - visto));
+		else
+			a_be64(e->bloqueado_hasta, 0);
+	}
+	visto = ahora;
 	a_be64(e->pin_visto, visto);
 	if (e->fallos >= SL_FALLOS_PIN && visto < be64(e->bloqueado_hasta)) {
 		rc = sl_estado_escribir(t, secreto, e);

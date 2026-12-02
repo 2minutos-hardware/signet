@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: n2-vm
+  group: n2-vm-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:

@@ -153,8 +153,12 @@ con DRM y de Microsoft PlaysForSure/Zune). Decisión:
   ActivateCredential y CertifyCreation: sus claves se crearon en un arranque
   aprobado). Prototipo en el núcleo TPM (`n2/pruebas/prueba_emparejar.sh`);
   falta llevarlo al módulo.
-- **Recuperación**: llave de respaldo, código de recuperación impreso o
-  servicio online opcional.
+- **Recuperación**: **decidido (02-12-2026): con la tienda.** El dueño prueba
+  su identidad con la frase de recuperación impresa; la tienda le vuelve a
+  vender lo que sigue siendo suyo (sabe de las ventas entre llaves por los
+  registros firmados que lleva el comprador) y publica la revocación de la
+  llave perdida. Se descartó la llave de respaldo sin internet: si la llave
+  «perdida» aparecía, la compra quedaba duplicada.
 - **Robo**: sin PIN no sirve de nada; los dispositivos ya emparejados siguen
   funcionando; la llave nueva emite un certificado de anulación fechado (que
   también exculpa ante una fuga posterior).

@@ -12,6 +12,7 @@ Papeles que simula:
     detectar       busca qué dispositivo dejó su marca en una grabación
 """
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -19,10 +20,11 @@ import struct
 import subprocess
 import sys
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from . import audio, formato, marca
+from . import audio, formato, marca, tienda
 from .tpm import TPM, ErrorTPM
 
 NIVEL_IMPLEMENTACION = "N3"          # el reproductor de Python corre en espacio de usuario
@@ -106,13 +108,12 @@ def _tramas_master(dir_master):
 
 
 # -- vender: sellar para un dispositivo ------------------------------------------
-def cmd_vender(a):
-    master = _cargar_json(os.path.join(a.master, "master.json"))
-    with open(os.path.join(a.master, "hsm", "clave_contenido"), "rb") as f:
+def _vender(dir_master, dir_disco, pem, salida):
+    """Sella la canción para un dispositivo. Devuelve (cabecera, licencia)."""
+    master = _cargar_json(os.path.join(dir_master, "master.json"))
+    with open(os.path.join(dir_master, "hsm", "clave_contenido"), "rb") as f:
         clave = f.read()
-    with open(a.publica, "rb") as f:
-        pem = f.read()
-    tramas = _tramas_master(a.master)
+    tramas = _tramas_master(dir_master)
     cabecera = {"formato": "signet", "version": formato.VERSION, **master}
     # La etiqueta OAEP liga la licencia a las reglas: si alguien las cambia en
     # la cabecera, el TPM ya no abre la licencia.
@@ -123,8 +124,105 @@ def cmd_vender(a):
         "clave_envuelta": formato.b64(formato.envolver_clave(clave, pem, et)),
     }
     # El audio cifrado NO se toca: solo se añade la licencia para este dispositivo.
-    formato.escribir(a.salida, cabecera, tramas, _clave_firma(a.discografica))
+    formato.escribir(salida, cabecera, tramas, _clave_firma(dir_disco))
+    return cabecera, formato.unb64(cabecera["licencia"]["clave_envuelta"])
+
+
+def cmd_vender(a):
+    with open(a.publica, "rb") as f:
+        pem = f.read()
+    cabecera, licencia = _vender(a.master, a.discografica, pem, a.salida)
     print(f"Vendido a dispositivo {cabecera['licencia']['dispositivo']}: {a.salida}")
+    if a.dueno:
+        # La tienda apunta de quién es la compra y qué llave la tiene.
+        with open(a.k, "rb") as f:
+            k_pub = f.read()
+        tienda.apuntar_venta(a.discografica, licencia, a.master,
+                             cabecera["metadatos"]["titulo"], tienda.leer_dueno(a.dueno),
+                             cabecera["licencia"]["dispositivo"], k_pub)
+        print("  (apuntada en la tienda con su dueño)")
+
+
+# -- la tienda: dueños, transferencias, recuperación y revocación -----------------
+def _frase(a):
+    if a.frase_archivo:
+        with open(a.frase_archivo) as f:
+            return f.read().strip()
+    return a.frase
+
+
+def cmd_dueno(a):
+    frase = tienda.crear_dueno(a.dir)
+    print(f"Dueño creado en {a.dir}. Frase de recuperación (apúntala en papel):")
+    print(f"  {frase}")
+
+
+def cmd_registrar_transferencia(a):
+    with open(a.registro, "rb") as f:
+        reg = f.read()
+    with open(a.licencia, "rb") as f:
+        lic = f.read()
+    with open(a.k, "rb") as f:
+        k = f.read()
+    try:
+        print("  ✓ " + tienda.registrar_transferencia(a.discografica, reg, lic,
+                                                       tienda.leer_dueno(a.dueno), k))
+    except tienda.ErrorTienda as e:
+        _fallo(e)
+
+
+def cmd_recuperar(a):
+    try:
+        dueno, suyas, vendidas = tienda.para_recuperar(a.discografica, _frase(a))
+    except tienda.ErrorTienda as e:
+        _fallo(e)
+    print(f"  ✓ la frase es del dueño {dueno[:16]}…")
+    for v in vendidas:
+        print(f"  · «{v['titulo']}» no se recupera: la vendió")
+    with open(a.publica, "rb") as f:
+        pem = f.read()
+    with open(a.k, "rb") as f:
+        k_pub = f.read()
+    os.makedirs(a.salida, exist_ok=True)
+    nuevo = formato.id_dispositivo(pem)
+    viejas = set()
+    ventas = tienda.cargar_ventas(a.discografica)
+    for v in suyas:
+        ruta = os.path.join(a.salida, v["compra"] + ".signet")
+        _, lic = _vender(v["master"], a.discografica, pem, ruta)
+        viejas.add(v["dispositivo"])
+        for x in ventas:
+            if x["compra"] == v["compra"]:
+                x["estado"] = "recuperada"
+        ventas.append({**v, "compra": tienda.id_compra(lic), "dispositivo": nuevo,
+                       "k_pub": base64.b64encode(k_pub).decode(), "estado": "suya"})
+        print(f"  ✓ «{v['titulo']}» recuperada para la llave nueva: {ruta}")
+    tienda.guardar_ventas(a.discografica, ventas)
+    viejas.discard(nuevo)
+    if viejas:
+        tienda.revocar(a.discografica, _clave_firma(a.discografica), dueno, viejas,
+                       "recuperación: llave perdida")
+        print(f"  ✓ revocada la llave vieja ({', '.join(sorted(viejas))}): la tienda lo publica")
+
+
+def cmd_revocar_llave(a):
+    ventas = tienda.cargar_ventas(a.discografica)
+    try:
+        _, dueno = tienda._probar_identidad(_frase(a), ventas)
+    except (tienda.ErrorTienda, InvalidSignature) as e:
+        _fallo(e)
+    if a.dispositivo not in tienda.llaves_de(ventas, dueno):
+        _fallo(f"la llave {a.dispositivo} no es de ese dueño")
+    tienda.revocar(a.discografica, _clave_firma(a.discografica), dueno, [a.dispositivo],
+                   "robo")
+    print(f"  ✓ llave {a.dispositivo} revocada por robo")
+
+
+def cmd_revocaciones(a):
+    with open(os.path.join(a.discografica, "firma.pub"), "rb") as f:
+        pub = serialization.load_pem_public_key(f.read())
+    for r in tienda.comprobar_revocaciones(a.discografica, pub):
+        print(f"  {r['fecha']}  {', '.join(r['dispositivos'])}  ({r['motivo']}; firma de la tienda válida)")
 
 
 # -- reproducir: el núcleo seguro ----------------------------------------------
@@ -457,7 +555,41 @@ def main():
     x.add_argument("--discografica", required=True)
     x.add_argument("--publica", required=True, help="publica.pem del dispositivo comprador")
     x.add_argument("-o", "--salida", required=True)
+    x.add_argument("--dueno", help="directorio del dueño: la tienda apunta la compra a su nombre")
+    x.add_argument("--k", help="k.pub de la llave compradora (para sus registros de transferencia)")
     x.set_defaults(f=cmd_vender)
+
+    x = s.add_parser("dueno", help="crear la identidad de un dueño y su frase de recuperación")
+    x.add_argument("dir")
+    x.set_defaults(f=cmd_dueno)
+
+    x = s.add_parser("registrar-transferencia",
+                     help="la tienda apunta una venta entre llaves (con el registro firmado)")
+    x.add_argument("registro")
+    x.add_argument("--discografica", required=True)
+    x.add_argument("--licencia", required=True, help="la licencia que recibió el comprador")
+    x.add_argument("--dueno", required=True, help="directorio del nuevo dueño")
+    x.add_argument("--k", required=True, help="k.pub de la llave del comprador")
+    x.set_defaults(f=cmd_registrar_transferencia)
+
+    for nombre, ayuda, fn in (("recuperar", "recuperar las compras en una llave nueva", cmd_recuperar),
+                              ("revocar-llave", "revocar una llave robada", cmd_revocar_llave)):
+        x = s.add_parser(nombre, help=ayuda)
+        x.add_argument("--discografica", required=True)
+        g = x.add_mutually_exclusive_group(required=True)
+        g.add_argument("--frase")
+        g.add_argument("--frase-archivo")
+        if nombre == "recuperar":
+            x.add_argument("--publica", required=True, help="publica.pem de la llave nueva")
+            x.add_argument("--k", required=True, help="k.pub de la llave nueva")
+            x.add_argument("-o", "--salida", required=True)
+        else:
+            x.add_argument("--dispositivo", required=True, help="ID de la llave robada")
+        x.set_defaults(f=fn)
+
+    x = s.add_parser("revocaciones", help="las revocaciones publicadas por la tienda")
+    x.add_argument("--discografica", required=True)
+    x.set_defaults(f=cmd_revocaciones)
 
     x = s.add_parser("reproducir"); x.add_argument("archivo")
     x.add_argument("--dispositivo", required=True)

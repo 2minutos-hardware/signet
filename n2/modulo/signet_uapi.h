@@ -182,11 +182,14 @@ struct signet_desemparejar {
  * si no hay copias de esa compra fuera. La licencia sale en c.copia.
  */
 #define SIGNET_TAM_PRESTAMO	288
+#define SIGNET_TAM_REGISTRO	312
 struct signet_transferir {
 	struct signet_copiar c;
 	__u32 tipo;
 	__u32 relleno2;
 	__u64 duracion_ms;
+	struct signet_blob k_pub, k_priv;	/* para firmar el registro */
+	struct signet_blob registro;		/* salida: SIGNET_TAM_REGISTRO bytes */
 };
 #define SIGNET_IOC_TRANSFERIR	_IOWR('S', 19, struct signet_transferir)
 

@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "signet_autoridad.h"
 #include "signet_config.h"
@@ -456,6 +457,12 @@ int main(int argc, char **argv)
 				if (rc)
 					morir("poner el PIN", rc);
 				printf("PIN del dueño puesto\n");
+			} else if (!strcmp(argv[i], "-k") && i + 1 < argc) {
+				/* Comprobar un PIN sin salir (para probar el bloqueo). */
+				rc = sl_pin_comprobar(&t, secreto, (const u8 *)argv[i + 1], strlen(argv[i + 1]));
+				printf("PIN %s: %s\n", argv[i + 1], rc ? sl_explicar(rc) : "correcto");
+			} else if (!strcmp(argv[i], "-w") && i + 1 < argc) {
+				sleep((unsigned int)atoi(argv[i + 1]));	/* con el TPM encendido */
 			} else if (!strcmp(argv[i], "-g") && i + 2 < argc) {
 				/* La llave: recoge copias o un préstamo con sus recibos. */
 				static struct sl_blob kb, db;
@@ -513,14 +520,24 @@ int main(int argc, char **argv)
 					morir("transferir: el lanzamiento exige un nivel mayor", -EPERM);
 				leer_blob(argv[3], "d.pub", &dpub);
 				leer_blob(argv[3], "d.priv", &dpriv);
-				rc = sl_transferir(&t, secreto, &dpub, &dpriv, lic, nl, reglas, nr, &dr,
-						   tipo, strtoull(argv[i + 8], NULL, 10), sal, &ns);
-				if (rc)
-					morir(tipo == SL_VENTA ? "vender" : "prestar", rc);
-				f = fopen(argv[i + 9], "wb");
-				if (!f || fwrite(sal, 1, ns, f) != ns)
-					morir(argv[i + 9], -EIO);
-				fclose(f);
+				{
+					u8 reg[SL_TAM_REGISTRO];
+					char ruta_reg[600];
+
+					rc = sl_transferir(&t, secreto, &dpub, &dpriv, &kpub, &kpriv, lic, nl,
+							   reglas, nr, &dr, tipo,
+							   strtoull(argv[i + 8], NULL, 10), sal, &ns, reg);
+					if (rc)
+						morir(tipo == SL_VENTA ? "vender" : "prestar", rc);
+					f = fopen(argv[i + 9], "wb");
+					if (!f || fwrite(sal, 1, ns, f) != ns)
+						morir(argv[i + 9], -EIO);
+					fclose(f);
+					snprintf(ruta_reg, sizeof(ruta_reg), "%s.reg", argv[i + 9]);
+					f = fopen(ruta_reg, "wb");
+					if (!f || fwrite(reg, 1, sizeof(reg), f) != sizeof(reg))
+						morir(ruta_reg, -EIO);
+				}
 				printf("%s: licencia para la otra llave en %s\n",
 				       tipo == SL_VENTA ? "vendida" : "prestada", argv[i + 9]);
 			} else if (!strcmp(argv[i], "-d") && i + 2 < argc) {

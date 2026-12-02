@@ -823,6 +823,8 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	struct signet_transferir ta = { 0 };
 	struct signet_copiar a;
 	size_t ncopia = SL_TAM_COPIA;
+	u8 registro[SL_TAM_REGISTRO];
+	struct sl_blob *kb = NULL;
 	struct reto_firmado *rf = NULL;
 	struct sl_atestacion *at = NULL;
 	struct sl_blob *b = NULL;	/* k_pub_b, d_pub_b, d_crea_b, k_crea_b, d_pub, d_priv */
@@ -917,10 +919,15 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	}
 	/* 5. La copia, anotada en la tabla de la llave con su número de serie: la
 	 *    clave de la canción no sale del kernel ni de los TPM. */
-	if (transferir)
-		rc = sl_transferir(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
-				   SIGNET_TAM_REGLAS, &b[1], (int)ta.tipo, ta.duracion_ms,
-				   copia, &ncopia);
+	if (transferir) {
+		kb = kcalloc(2, sizeof(*kb), GFP_KERNEL);
+		rc = !kb ? -ENOMEM : blob_de_usuario(&ta.k_pub, &kb[0]) ?:
+		     blob_de_usuario(&ta.k_priv, &kb[1]) ?:
+		     sl_transferir(t, secreto, &b[4], &b[5], &kb[0], &kb[1], lic, a.licencia.len,
+				   reglas, SIGNET_TAM_REGLAS, &b[1], (int)ta.tipo, ta.duracion_ms,
+				   copia, &ncopia, registro);
+		kfree(kb);
+	}
 	else
 		rc = sl_copiar_para(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
 				    SIGNET_TAM_REGLAS, &b[1], nombre, (u8)a.nivel_b, copia);
@@ -935,6 +942,8 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 		goto fin;
 	}
 	rc = blob_a_usuario_bytes(&a.copia, copia, ncopia);
+	if (!rc && transferir)
+		rc = blob_a_usuario_bytes(&ta.registro, registro, sizeof(registro));
 	ta.c = a;
 	if (!rc && (transferir ? copy_to_user(arg, &ta, sizeof(ta)) : copy_to_user(arg, &a, sizeof(a))))
 		rc = -EFAULT;
@@ -970,6 +979,7 @@ static long op_liberar(struct signet_fd *f, void __user *arg)
 
 	BUILD_BUG_ON(SL_TAM_COPIA != SIGNET_TAM_COPIA);
 	BUILD_BUG_ON(SL_TAM_PRESTAMO != SIGNET_TAM_PRESTAMO);
+	BUILD_BUG_ON(SL_TAM_REGISTRO != SIGNET_TAM_REGISTRO);
 	BUILD_BUG_ON(SL_TAM_RECIBO != SIGNET_TAM_RECIBO);
 	if (copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;

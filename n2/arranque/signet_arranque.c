@@ -531,18 +531,25 @@ static void rellenar_copiar(struct signet_copiar *a, char **v, uint8_t *salida, 
 static int transferir(char **v)
 {
 	/* v: ... REGLAS venta|prestamo MS SALIDA */
-	static uint8_t lic[SIGNET_TAM_PRESTAMO];
+	static uint8_t lic[SIGNET_TAM_PRESTAMO], reg[SIGNET_TAM_REGISTRO];
 	struct signet_transferir a;
+	char ruta_reg[600];
 
 	rellenar_copiar(&a.c, v, lic, sizeof(lic));
 	a.tipo = !strcmp(v[8], "venta") ? 1 : 2;
 	a.relleno2 = 0;
 	a.duracion_ms = strtoull(v[9], NULL, 10);
+	a.k_pub = blob_de(v[0], "k.pub");
+	a.k_priv = blob_de(v[0], "k.priv");
+	a.registro = (struct signet_blob){ (uintptr_t)reg, 0, sizeof(reg) };
 	if (ioctl(fd, SIGNET_IOC_TRANSFERIR, &a)) {
 		printf("  ✗ %s\n", motivo());
 		return 1;
 	}
 	escribir(".", v[10], lic, a.c.copia.len);
+	/* El registro, para la tienda: SALIDA.reg */
+	snprintf(ruta_reg, sizeof(ruta_reg), "%s.reg", v[10]);
+	escribir(".", ruta_reg, reg, a.registro.len);
 	printf("  ✓ %s\n", motivo());
 	return 0;
 }

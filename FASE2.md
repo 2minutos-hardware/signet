@@ -510,8 +510,19 @@ descriptor (ioctl `DESBLOQUEAR`, 60 s) antes de copiar, transferir o
 desemparejar sin recibo. Probado en la VM (sin PIN no copia) y en
 `prueba_emparejar.sh` (sin PIN, equivocado, bloqueo y espera).
 
-Falta: la identidad del dueño y los registros de transferencia firmados con
-ella, la recuperación y el robo (SPEC 13.1 y 13.6).
+**Recuperación y robo, con la tienda (SPEC 13.6; decidido así):** el dueño
+tiene una identidad T (Ed25519 de una semilla que se apunta como frase de
+recuperación, `signet dueno`). La tienda apunta cada venta con su dueño y la
+K de la llave compradora (`vender --dueno --k`). Al vender entre llaves, el
+módulo firma con K un registro de la transferencia (SGT1) que el comprador
+lleva a la tienda (`registrar-transferencia`): así quien vendió no puede
+recuperar luego lo vendido. `recuperar` (con la frase) vende otra vez a la
+llave nueva lo que sigue siendo del dueño y publica la revocación de la vieja,
+firmada; `revocar-llave` lo mismo para una robada (que sin PIN ya no puede
+emparejar ni transferir). Probado en `prueba_emparejar.sh` (pasos 18 y 19).
+
+Falta: que las llaves apliquen las revocaciones de la tienda (necesitan una
+clave de la tienda en la que confíe el módulo).
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

@@ -435,11 +435,21 @@ enum { SL_VENTA = 1, SL_PRESTAMO = 2 };
  * recibe un préstamo de `duracion_ms` de uso). Solo si no hay copias suyas
  * fuera: hay que recogerlas antes con sus recibos.
  */
+/*
+ * Registro de la transferencia, firmado por la K de quien transfiere, para la
+ * tienda (así sabe de quién es cada compra, y no la devuelve en una
+ * recuperación a quien ya la vendió):
+ *   "SGT1" || compra (16) || de (ID, 8) || a (ID, 8) || contador (8) ||
+ *   tipo (1) || 0 0 0 || duración (8) || firma de K (256)
+ * firmado sobre H("signet-transferencia" || todo lo anterior salvo "SGT1").
+ */
+#define SL_TAM_REGISTRO	(4 + 16 + 8 + 8 + 8 + 1 + 3 + 8 + 256)
 int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		  const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		  const struct sl_blob *k_pub, const struct sl_blob *k_priv,
 		  const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
 		  const struct sl_blob *d_pub_r, int tipo, u64 duracion_ms,
-		  u8 *salida, size_t *nsalida);
+		  u8 *salida, size_t *nsalida, u8 registro[SL_TAM_REGISTRO]);
 /*
  * La llave: recoge copias (o un préstamo devuelto) con los recibos del otro
  * dispositivo. Un préstamo devuelto le desbloquea el original.
