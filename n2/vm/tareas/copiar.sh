@@ -13,6 +13,9 @@ b = bytearray(open('$E/reto.bin', 'rb').read()); b[0] ^= 1
 open('/tmp/reto_falso', 'wb').write(b)"
 signet-arranque copiar /salida/dispositivo $E/B /tmp/reto_falso $E/atestacion.bin 1 \
   /salida/aprobaciones /tmp/licencia /tmp/reglas /tmp/robada | sed 's/^/  /'
-echo "  Con el reto de verdad:"
-cd $E && signet-arranque copiar /salida/dispositivo $E/B $E/reto.bin $E/atestacion.bin 1 \
+echo "  ATAQUE: con el reto de verdad, pero sin el PIN de Ana:"
+signet-arranque copiar /salida/dispositivo $E/B $E/reto.bin $E/atestacion.bin 1 \
+  /salida/aprobaciones /tmp/licencia /tmp/reglas /tmp/robada | sed 's/^/  /'
+echo "  Con el reto de verdad y el PIN:"
+cd $E && SIGNET_PIN=2468 signet-arranque copiar /salida/dispositivo $E/B $E/reto.bin $E/atestacion.bin 1 \
   /salida/aprobaciones /tmp/licencia /tmp/reglas $E/licencia_b.bin

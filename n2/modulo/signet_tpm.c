@@ -969,6 +969,10 @@ const char *sl_explicar(int rc)
 		return "el préstamo ha caducado: hay que devolverlo";
 	case SL_E_PRESTADA:
 		return "una compra prestada no se copia ni se transfiere";
+	case SL_E_PIN:
+		return "PIN equivocado";
+	case SL_E_BLOQUEO:
+		return "demasiados PIN equivocados: hay que esperar";
 	}
 	return NULL;
 }
@@ -3318,5 +3322,112 @@ int sl_recoger(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		if (rc)
 			return rc;
 	}
+	return sl_estado_escribir(t, secreto, e);
+}
+
+/* -- PIN del dueño (SPEC 13.1) ------------------------------------------------- */
+static void hash_pin(const u8 secreto[32], const u8 *pin, size_t n, u8 h[32])
+{
+	u8 b[10 + SL_MAX_PIN];
+
+	memcpy(b, "signet-pin", 10);
+	memcpy(b + 10, pin, n);
+	sl_hmac_sha256(secreto, SL_TAM_SECRETO, b, 10 + n, h);
+	sl_borrar(b, sizeof(b));
+}
+
+static u64 be64(const u8 *b)
+{
+	return (u64)g32(b) << 32 | g32(b + 4);
+}
+
+/* Comprueba el PIN contra el estado ya leído, y apunta el fallo o el acierto. */
+static int pin_comprobar_en(struct sl_tpm *t, const u8 secreto[32], struct sl_estado *e,
+			    const u8 *pin, size_t npin)
+{
+	u64 ahora, visto;
+	u32 reset, restart;
+	int seguro, rc;
+	u8 h[32];
+
+	if (!e->pin_puesto)
+		return 0;
+	if (npin > SL_MAX_PIN)
+		return SL_E_PIN;
+	rc = sl_reloj(t, &ahora, &reset, &restart, &seguro);
+	if (rc)
+		return rc;
+	/* El reloj puede volver atrás tras un corte: se usa el mayor visto. */
+	visto = be64(e->pin_visto);
+	if (ahora > visto)
+		visto = ahora;
+	a_be64(e->pin_visto, visto);
+	if (e->fallos >= SL_FALLOS_PIN && visto < be64(e->bloqueado_hasta)) {
+		rc = sl_estado_escribir(t, secreto, e);
+		return rc ?: SL_E_BLOQUEO;
+	}
+	hash_pin(secreto, pin, npin, h);
+	if (distintos(h, e->pin, 32)) {
+		if (e->fallos < 30)
+			e->fallos++;
+		if (e->fallos >= SL_FALLOS_PIN)
+			a_be64(e->bloqueado_hasta,
+			       visto + (60000ull << (e->fallos - SL_FALLOS_PIN)));
+		rc = sl_estado_escribir(t, secreto, e);
+		return rc ?: SL_E_PIN;
+	}
+	if (e->fallos) {
+		e->fallos = 0;
+		rc = sl_estado_escribir(t, secreto, e);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+
+int sl_pin_comprobar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const u8 *pin, size_t npin)
+{
+	struct sl_estado *e = estado_de(t);
+	int rc;
+
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	return rc ?: pin_comprobar_en(t, secreto, e, pin, npin);
+}
+
+int sl_pin_puesto(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO])
+{
+	struct sl_estado *e = estado_de(t);
+	int rc;
+
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	return rc ? rc : e->pin_puesto;
+}
+
+int sl_pin_poner(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		 const u8 *nuevo, size_t nnuevo, const u8 *viejo, size_t nviejo)
+{
+	struct sl_estado *e = estado_de(t);
+	int rc;
+
+	if (nnuevo < 4 || nnuevo > SL_MAX_PIN)
+		return -EINVAL;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (!rc)
+		rc = pin_comprobar_en(t, secreto, e, viejo, nviejo);
+	if (rc)
+		return rc;
+	hash_pin(secreto, nuevo, nnuevo, e->pin);
+	e->pin_puesto = 1;
+	e->fallos = 0;
 	return sl_estado_escribir(t, secreto, e);
 }

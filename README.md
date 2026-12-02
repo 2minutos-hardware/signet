@@ -130,7 +130,8 @@ Shown in the demos:
   checks the buyer's key, and after a sale the seller can no longer play
   the purchase while the buyer can (with their own watermark). A loan expires
   on the borrower's TPM clock and gives the purchase back when it is
-  returned. A device whose keys were created outside an approved boot (for
+  returned. Pairing and transfers need the owner's PIN, which no one can
+  test without going through the module, and three wrong PINs lock it. A device whose keys were created outside an approved boot (for
   example by root, with a password it knows) is refused. The rest of the
   ownership design (lending, resale, recovery) is in
   [SPEC.md](SPEC.md#13-ownership-personal-key-pairing-and-transfer-draft).

@@ -499,8 +499,19 @@ swtpm no se ha podido provocar ese caso). La demo hace la reventa (pasos 22
 y 23, con una tercera VM, la llave de Luis); `prueba_emparejar.sh`, también
 el préstamo, la devolución y la caducidad.
 
-Falta: el PIN, la identidad del dueño y los registros de transferencia
-firmados con ella, la recuperación y el robo (SPEC 13.1 y 13.6).
+**PIN del dueño (SPEC 13.1):** el estado guarda HMAC(S, PIN); sin S no se
+puede probar ningún PIN, ni fuera ni contra el TPM, y el módulo cuenta los
+fallos en el mismo estado (desde el tercero, esperas de 1, 2, 4… minutos de
+reloj del TPM). No usa la protección contra diccionario del TPM: es común a
+todo el TPM (bloquearía, por ejemplo, el PIN de un disco cifrado) y root
+suele poder reiniciarla con la autorización de lockout vacía.
+`signet-arranque pin` lo pone; con `SIGNET_PIN`, el ayudante desbloquea el
+descriptor (ioctl `DESBLOQUEAR`, 60 s) antes de copiar, transferir o
+desemparejar sin recibo. Probado en la VM (sin PIN no copia) y en
+`prueba_emparejar.sh` (sin PIN, equivocado, bloqueo y espera).
+
+Falta: la identidad del dueño y los registros de transferencia firmados con
+ella, la recuperación y el robo (SPEC 13.1 y 13.6).
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

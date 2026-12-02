@@ -84,6 +84,7 @@ static u8 pcr_fase_entrada[32];
 static bool hay_pcr_fase_entrada;
 
 struct signet_fd {
+	unsigned long pin_hasta;	/* jiffies: PIN comprobado hasta entonces */
 	struct mutex m;
 	char motivo[SIGNET_TAM_MOTIVO];
 	char id[17];
@@ -618,6 +619,8 @@ static long op_intermedios(struct signet_fd *f, void __user *arg)
 	return 0;
 }
 
+static int pin_necesario(struct signet_fd *f, struct sl_tpm *t);
+
 /* -- Emparejamiento (SPEC 13.2 y 13.3) ------------------------------------------ */
 /*
  * El reto que pone esta llave, con la EK de B y el nombre de K_B, y un MAC con
@@ -891,7 +894,15 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 		motivo(f, "no hay TPM");
 		goto fin;
 	}
-	/* 3. La atestación, contra los estados que aprobó la autoridad. */
+	/* 3. Con el PIN del dueño, si lo hay. */
+	rc = pin_necesario(f, t);
+	if (rc) {
+		tpm_cerrar(t, chip);
+		motivo(f, "hace falta el PIN del dueño (DESBLOQUEAR)");
+		rc = -EACCES;
+		goto fin;
+	}
+	/* 4. La atestación, contra los estados que aprobó la autoridad. */
 	signet_pcrs_fase(&fase);
 	nvalidos = sl_estados_aprobados(t, &signet_autoridad, apr, a.aprobaciones.len,
 					validos, 32);
@@ -904,7 +915,7 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 		rc = -EKEYREJECTED;
 		goto fin;
 	}
-	/* 4. La copia, anotada en la tabla de la llave con su número de serie: la
+	/* 5. La copia, anotada en la tabla de la llave con su número de serie: la
 	 *    clave de la canción no sale del kernel ni de los TPM. */
 	if (transferir)
 		rc = sl_transferir(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
@@ -1036,6 +1047,13 @@ static long op_desemparejar(struct signet_fd *f, void __user *arg, bool recoger)
 		motivo(f, "no hay TPM");
 		goto fin;
 	}
+	rc = !recoger && a.sin_recibo ? pin_necesario(f, t) : 0;
+	if (rc) {
+		tpm_cerrar(t, chip);
+		motivo(f, "hace falta el PIN del dueño (DESBLOQUEAR)");
+		rc = -EACCES;
+		goto fin;
+	}
 	if (recoger)
 		rc = !recibos ? -EINVAL :
 		     sl_recoger(t, secreto, &b[0], &b[1], recibos, a.recibos.len);
@@ -1059,6 +1077,71 @@ libre:
 	if (!IS_ERR_OR_NULL(recibos))
 		kvfree(recibos);
 	kfree(b);
+	return rc;
+}
+
+/* -- PIN del dueño (SPEC 13.1) ------------------------------------------------- */
+#define DESBLOQUEO	(60 * HZ)
+
+/* Si el dueño puso PIN, este descriptor tiene que haberlo dado hace poco. */
+static int pin_necesario(struct signet_fd *f, struct sl_tpm *t)
+{
+	int r = sl_pin_puesto(t, secreto);
+
+	if (r < 0)
+		return r;
+	if (r && (!f->pin_hasta || time_after(jiffies, f->pin_hasta)))
+		return SL_E_PIN;
+	return 0;
+}
+
+static long op_pin(struct signet_fd *f, void __user *arg, bool poner)
+{
+	struct signet_pin a;
+	u8 pin[SL_MAX_PIN], viejo[SL_MAX_PIN];
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	char cod[24];
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	if (a.pin.len > SL_MAX_PIN || a.viejo.len > SL_MAX_PIN ||
+	    copy_from_user(pin, u64_to_user_ptr(a.pin.ptr), a.pin.len) ||
+	    copy_from_user(viejo, u64_to_user_ptr(a.viejo.ptr), a.viejo.len)) {
+		motivo(f, "petición mal formada");
+		return -EINVAL;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = poner ? sl_pin_poner(t, secreto, pin, a.pin.len, viejo, a.viejo.len) :
+		     sl_pin_comprobar(t, secreto, pin, a.pin.len);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "%s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
+		rc = -EACCES;
+		goto fin;
+	}
+	if (poner) {
+		motivo(f, "PIN del dueño puesto");
+	} else {
+		f->pin_hasta = jiffies + DESBLOQUEO;
+		motivo(f, "PIN correcto: este descriptor puede emparejar y transferir durante 60 s");
+	}
+fin:
+	memzero_explicit(pin, sizeof(pin));
+	memzero_explicit(viejo, sizeof(viejo));
+	mutex_unlock(&global);
 	return rc;
 }
 
@@ -1699,6 +1782,12 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case SIGNET_IOC_RECOGER:
 		rc = op_desemparejar(f, p, true);
+		break;
+	case SIGNET_IOC_PONER_PIN:
+		rc = op_pin(f, p, true);
+		break;
+	case SIGNET_IOC_DESBLOQUEAR:
+		rc = op_pin(f, p, false);
 		break;
 	case SIGNET_IOC_LIBERAR:
 		rc = op_liberar(f, p);

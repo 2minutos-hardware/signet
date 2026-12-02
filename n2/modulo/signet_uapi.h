@@ -192,6 +192,18 @@ struct signet_transferir {
 
 /* La llave (con S): recoge copias, o un préstamo devuelto, con sus recibos. */
 #define SIGNET_IOC_RECOGER	_IOW('S', 20, struct signet_desemparejar)
+
+/*
+ * PIN del dueño (SPEC 13.1). PONER_PIN: pone uno nuevo (si ya hay, hace falta
+ * el viejo). DESBLOQUEAR: con el PIN bueno, este descriptor puede emparejar,
+ * transferir o desemparejar sin recibo durante 60 s. Tres fallos seguidos
+ * obligan a esperar 1, 2, 4… minutos (reloj del TPM).
+ */
+struct signet_pin {
+	struct signet_blob pin, viejo;
+};
+#define SIGNET_IOC_PONER_PIN	_IOW('S', 21, struct signet_pin)
+#define SIGNET_IOC_DESBLOQUEAR	_IOW('S', 22, struct signet_pin)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

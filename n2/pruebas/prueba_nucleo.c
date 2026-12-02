@@ -63,6 +63,20 @@ static void datos_atestacion(const u8 nonce[32], unsigned int nivel,
 	sl_sha256(b, sizeof(b), datos);
 }
 
+/* Como el módulo: si el dueño puso PIN, emparejar, transferir o desemparejar
+ * sin recibo lo piden (aquí, de SIGNET_PIN). */
+static void exigir_pin(const u8 secreto[SL_TAM_SECRETO])
+{
+	const char *pin = getenv("SIGNET_PIN");
+	int rc;
+
+	if (sl_pin_puesto(&t, secreto) <= 0)
+		return;
+	rc = sl_pin_comprobar(&t, secreto, (const u8 *)(pin ? pin : ""), pin ? strlen(pin) : 0);
+	if (rc)
+		morir("PIN", rc);
+}
+
 static void leer_reto(const char *ruta, struct sl_reto *r)
 {
 	size_t n;
@@ -433,6 +447,15 @@ int main(int argc, char **argv)
 				fclose(f);
 				printf("copia liberada: este dispositivo ya no la abre; recibo en %s\n",
 				       argv[i + 2]);
+			} else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
+				/* Poner el PIN del dueño (si ya hay uno, el viejo en SIGNET_PIN). */
+				const char *viejo = getenv("SIGNET_PIN");
+
+				rc = sl_pin_poner(&t, secreto, (const u8 *)argv[i + 1], strlen(argv[i + 1]),
+						  (const u8 *)(viejo ? viejo : ""), viejo ? strlen(viejo) : 0);
+				if (rc)
+					morir("poner el PIN", rc);
+				printf("PIN del dueño puesto\n");
 			} else if (!strcmp(argv[i], "-g") && i + 2 < argc) {
 				/* La llave: recoge copias o un préstamo con sus recibos. */
 				static struct sl_blob kb, db;
@@ -460,6 +483,7 @@ int main(int argc, char **argv)
 				struct dirent *dv;
 				DIR *dd;
 
+				exigir_pin(secreto);
 				leer_reto(argv[i + 1], &r);
 				leer_blob(argv[i + 2], "k.pub", &kr);
 				leer_blob(argv[i + 2], "d.pub", &dr);
@@ -506,6 +530,9 @@ int main(int argc, char **argv)
 				size_t nrec = 0;
 				int sin = !strcmp(argv[i + 2], "-");
 
+				if (sin)
+					exigir_pin(secreto);
+
 				leer_blob(argv[i + 1], "k.pub", &kb);
 				leer_blob(argv[i + 1], "d.pub", &db);
 				if (!sin)
@@ -526,6 +553,7 @@ int main(int argc, char **argv)
 				struct dirent *dv;
 				DIR *dd;
 
+				exigir_pin(secreto);
 				leer_reto(argv[i + 1], &r);
 				leer_blob(argv[i + 2], "k.pub", &kb);
 				leer_blob(argv[i + 2], "d.pub", &db);

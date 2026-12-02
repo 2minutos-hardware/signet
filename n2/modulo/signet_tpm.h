@@ -319,7 +319,7 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
  */
 #define SL_NV_ESTADO		0x0181A111
 #define SL_MAX_EMPAREJADOS	8
-#define SL_MAX_COPIAS		32
+#define SL_MAX_COPIAS		28
 #define SL_MAX_LIBERADAS	32
 #define SL_MAX_ANULACIONES	4	/* desemparejar sin recibo (dispositivo perdido) */
 #define SL_E_ESTADO		(-0x5310)	/* el estado no está o no es auténtico */
@@ -330,6 +330,10 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 #define SL_E_CADUCADO		(-0x5315)	/* préstamo caducado */
 #define SL_E_PRESTADA		(-0x5316)	/* una prestada no se copia ni se transfiere */
 #define SL_MAX_PRESTAMOS	4
+#define SL_E_PIN		(-0x5317)	/* PIN equivocado */
+#define SL_E_BLOQUEO		(-0x5318)	/* demasiados fallos: hay que esperar */
+#define SL_MAX_PIN		32
+#define SL_FALLOS_PIN		3	/* a partir de aquí, esperas que se doblan */
 
 struct sl_emparejado {
 	u8 id[8];		/* ID del dispositivo (primeros 8 bytes) */
@@ -369,6 +373,16 @@ struct sl_estado {
 	u8 liberadas[SL_MAX_LIBERADAS][8];	/* las que ya no abre este dispositivo */
 	struct sl_copia prestados[SL_MAX_PRESTAMOS];	/* lo que ha prestado */
 	struct sl_prestamo recibidos[SL_MAX_PRESTAMOS];	/* lo que le han prestado */
+	/*
+	 * PIN del dueño: HMAC(S, "signet-pin" || PIN). Sin S nadie puede probar
+	 * PIN, ni fuera ni contra el TPM: solo a través del módulo, que cuenta
+	 * los fallos aquí (root no puede volver atrás) y, desde el tercero,
+	 * obliga a esperar 1, 2, 4… minutos de reloj del TPM. No usa la
+	 * protección contra diccionario del TPM, que es común a todo el TPM.
+	 */
+	u8 pin[32];
+	u8 pin_puesto, fallos, reservado2[2];
+	u8 bloqueado_hasta[8], pin_visto[8];	/* reloj del TPM, ms */
 	u8 mac[32];
 };
 
@@ -433,6 +447,15 @@ int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 int sl_recoger(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	       const struct sl_blob *d_pub_b, const struct sl_blob *k_pub_b,
 	       const u8 *recibos, size_t nrecibos);
+/* PIN: ponerlo (si ya hay uno, hace falta el viejo) y comprobarlo. Sin PIN
+ * puesto, sl_pin_comprobar no pide nada. */
+int sl_pin_poner(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		 const u8 *nuevo, size_t nnuevo, const u8 *viejo, size_t nviejo);
+int sl_pin_comprobar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const u8 *pin, size_t npin);
+/* ¿Hay PIN puesto? (lee el estado) */
+int sl_pin_puesto(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO]);
+
 /* Reloj del TPM (ms de uso), resetCount, restartCount y safe, autenticados. */
 int sl_reloj(struct sl_tpm *t, u64 *ms, u32 *reset, u32 *restart, int *seguro);
 /* La llave: (ya comprobado el dispositivo) lo anota y le copia la licencia. */

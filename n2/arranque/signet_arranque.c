@@ -35,6 +35,10 @@
  *       dueño, ya atestiguada como para emparejar.
  *   signet-arranque recoger DIR_B RECIBO
  *       la llave recoge una copia, o un préstamo devuelto, con su recibo.
+ *   signet-arranque pin NUEVO
+ *       pone el PIN del dueño (si ya hay uno, el viejo va en SIGNET_PIN).
+ *   Con SIGNET_PIN, antes de copiar, transferir o desemparejar se desbloquea
+ *   el módulo con ese PIN (si el dueño puso uno, sin él no dejan).
  *   signet-arranque desemparejar DIR_B RECIBO|-
  *       la llave desempareja a B con su recibo, o sin él («-», como mucho 4
  *       veces: dispositivo perdido).
@@ -618,6 +622,34 @@ static int desemparejar(const char *dir_b, const char *ruta_recibo)
 	return desemparejar_o_recoger(dir_b, ruta_recibo, 0);
 }
 
+/* Con SIGNET_PIN, desbloquea este descriptor (copiar, transferir, desemparejar). */
+static void desbloquear(void)
+{
+	const char *pin = getenv("SIGNET_PIN");
+	struct signet_pin a = { { 0 }, { 0 } };
+
+	if (!pin)
+		return;
+	a.pin = blob(pin, strlen(pin));
+	if (ioctl(fd, SIGNET_IOC_DESBLOQUEAR, &a))
+		printf("  ✗ %s\n", motivo());
+}
+
+static int poner_pin(const char *nuevo)
+{
+	const char *viejo = getenv("SIGNET_PIN");
+	struct signet_pin a;
+
+	a.pin = blob(nuevo, strlen(nuevo));
+	a.viejo = blob(viejo ? viejo : "", viejo ? strlen(viejo) : 0);
+	if (ioctl(fd, SIGNET_IOC_PONER_PIN, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
 static int resellar(const char *dir)
 {
 	static uint8_t np[1024], npriv[1024];
@@ -713,16 +745,24 @@ int main(int argc, char **argv)
 		return reto(argv[2], argv[3]);
 	if (!strcmp(argv[1], "atestar") && argc == 5)
 		return atestar(argv[2], argv[3], argv[4]);
-	if (!strcmp(argv[1], "copiar") && argc == 11)
+	if (!strcmp(argv[1], "pin") && argc == 3)
+		return poner_pin(argv[2]);
+	if (!strcmp(argv[1], "copiar") && argc == 11) {
+		desbloquear();
 		return copiar(argv + 2);
+	}
 	if (!strcmp(argv[1], "liberar") && argc == 5)
 		return liberar(argv[2], argv[3], argv[4]);
-	if (!strcmp(argv[1], "desemparejar") && argc == 4)
+	if (!strcmp(argv[1], "desemparejar") && argc == 4) {
+		desbloquear();
 		return desemparejar(argv[2], argv[3]);
+	}
 	if (!strcmp(argv[1], "recoger") && argc == 4)
 		return desemparejar_o_recoger(argv[2], argv[3], 1);
-	if (!strcmp(argv[1], "transferir") && argc == 13)
+	if (!strcmp(argv[1], "transferir") && argc == 13) {
+		desbloquear();
 		return transferir(argv + 2);
+	}
 
 	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());

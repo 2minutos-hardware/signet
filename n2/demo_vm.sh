@@ -177,6 +177,9 @@ vm_b identidad.sh
 $S n2-dispositivo "$CB/dispositivo" --nombre "Coche de Ana (B)"
 for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CB/dispositivo/$f" "$C/emparejar/B/"; done
 echo
+echo "  Ana pone el PIN de su llave:"
+vm poner_pin.sh
+echo
 echo "  La llave comprueba la EK de B y le pone un reto (firmado con su S):"
 vm reto.sh
 cp "$C/emparejar/reto.bin" "$CB/"

@@ -41,6 +41,9 @@ titulo "1. Dos dispositivos del mismo dueño: L (la llave) y B"
 $A aprobar --clave "$AUTORIDAD" --version 1 --suceso uki-v1 --suceso enter-initrd -o "$D/v1.apr"
 arranque $PL "$D/tpm_L"; $N $PL aprovisionar "$D/L" "$D/v1.apr"
 arranque $PB "$D/tpm_B"; $N $PB aprovisionar "$D/B" "$D/v1.apr"
+echo "  Ana pone el PIN de su llave (hará falta para emparejar, prestar y vender):"
+arranque $PL "$D/tpm_L"; $N $PL arrancar "$D/L" -P 2468 | grep -v "^  ("
+export SIGNET_PIN=2468
 
 titulo "2. La tienda vende la canción a la llave (exige N2)"
 $S discografica "$D/disco" >/dev/null
@@ -214,7 +217,30 @@ arranque $PL "$D/tpm_L"
 debe_fallar $N $PL arrancar "$D/L" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
   "$D/licencia.bin" "$D/reglas.bin" venta 0 "$D/otra.bin"
 
-titulo "17. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
+titulo "17. PIN: sin él, o equivocado, la llave no empareja; tres fallos la bloquean"
+$N - reto "$D/B" "$D/reto_p.bin" >/dev/null
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/B" -a "$D/reto_p.bin" 1 "$D/atest_p.bin" >/dev/null
+emparejar_con_pin() {   # PIN
+  arranque $PL "$D/tpm_L"
+  SIGNET_PIN="$1" $N $PL arrancar "$D/L" -e "$D/reto_p.bin" "$D/B" 1 "$D/atest_p.bin" \
+    "$D/licencia_r_falsa.bin" "$D/reglas.bin" "$D/copia_p.bin"
+}
+cp "$D/licencia.bin" "$D/licencia_r_falsa.bin"
+echo "  Sin PIN:"
+debe_fallar emparejar_con_pin ""
+echo "  Con PIN equivocado (el segundo y el tercer fallo):"
+debe_fallar emparejar_con_pin 1111
+debe_fallar emparejar_con_pin 2222
+echo "  Ahora, ni con el PIN bueno: hay que esperar un minuto (reloj del TPM)"
+debe_fallar emparejar_con_pin 2468
+sleep 61
+echo "  Un minuto después, con el PIN bueno, el PIN ya pasa:"
+emparejar_con_pin 2468 > "$D/p.txt" 2>&1 || true
+if grep -q "^PIN:" "$D/p.txt"; then echo "  ‼ ERROR: el PIN bueno no pasa"; exit 1; fi
+echo "  ✓ el PIN pasa (lo que falla después es otra cosa: $(grep -a "copiar" "$D/p.txt" | cut -d: -f2-))"
+
+titulo "18. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
 echo "  (root crea su D y su K en el TPM de verdad de B y las atestigua él mismo;"
 echo "   si colara, descifraría la copia con su D: la clave de la canción en claro)"
 arranque $PB "$D/tpm_B"

@@ -502,8 +502,8 @@ own TPM (steps 18 to 21 of `n2/demo_vm.sh`), and in the TPM core with two
 swtpm devices (`n2/pruebas/prueba_emparejar.sh`). So do the pairing table,
 copy serials, released copies, receipts and unpairing (13.4), and lending
 and resale (13.5; resale is in steps 22 and 23 of the VM demo, loans in the
-core test). The PIN, owner identity `T`, recovery and theft are described so
-that they can be criticised before they are built.
+core test), and the owner's PIN (13.1). The owner identity `T`, recovery and
+theft are described so that they can be criticised before they are built.
 
 A purchase that only plays on one device is not ownership. The owner needs to
 play it on all their devices, keep it when a device breaks, and lend or sell
@@ -529,9 +529,15 @@ The device that holds the key keeps, in its secure environment:
   secure storage with a counter at N1) used against replay (13.5).
 
 At N2 all of this is kept in an NV index whose authValue is S, so only the Signet module in an approved boot can use or change it.
-The owner confirms every pairing and transfer with a PIN, which the secure
-environment checks with a retry limit (a TPM dictionary-attack-protected
-object at N2).
+The owner confirms every pairing, transfer and unpairing without a receipt
+with a PIN. In the reference module, the state keeps
+`HMAC(S, "signet-pin" || PIN)`, so no one can test PINs without S, neither
+offline nor against the TPM; only through the module, which counts failures
+in the same state and, from the third in a row, makes the owner wait 1, 2,
+4… minutes on the TPM clock. It does not use the TPM's dictionary-attack
+protection: that lockout is shared by everything that uses the TPM (a
+disk-encryption PIN, for example), and root can often reset it with an
+empty lockout authorisation.
 
 Purchases are made to the personal key: the store sells the licence to the
 key device's device key (section 6), exactly as today.

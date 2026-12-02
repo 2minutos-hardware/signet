@@ -57,6 +57,8 @@ hay 1 "la llave desempareja a B con su recibo" "✓ dispositivo desemparejado"
 hay 1 "reventa: la llave de Ana vende a la de Luis" "vendida; aquí ya no se abre"
 hay 2 "reventa: Ana ya no reproduce lo que ha vendido" "ya se liberó en este dispositivo"
 hay 1 "reventa: lo que suena en la llave de Luis lleva su marca" "salió del dispositivo 'Luis (R)'"
+hay 1 "Ana pone el PIN de su llave" "PIN del dueño puesto"
+hay 1 "sin el PIN, la llave no empareja" "hace falta el PIN del dueño"
 no_hay "ningún ataque ha funcionado" "‼"
 no_hay "nadie ha robado la clave" "CLAVE ROBADA"
 
