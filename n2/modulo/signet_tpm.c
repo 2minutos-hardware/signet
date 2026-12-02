@@ -34,6 +34,11 @@
 #define CC_POLICY_PCR		0x0000017F
 #define CC_PCR_EXTEND		0x00000182
 #define CC_PCR_RESET		0x0000013D
+#define CC_ACTIVATE_CRED	0x00000147
+#define CC_CERTIFY		0x00000148
+#define CC_CERTIFY_CREATION	0x0000014A
+#define CC_POLICY_SECRET	0x00000151
+#define CC_RSA_ENCRYPT		0x00000174
 #define CC_POLICY_GET_DIGEST	0x00000189
 
 #define RH_OWNER		0x40000001
@@ -60,6 +65,9 @@
 #define SA_DESCIFRAR		0x20	/* el 1.er parámetro de la orden va cifrado */
 #define SA_CIFRAR		0x40	/* el 1.er parámetro de la respuesta va cifrado */
 #define SA_AUDITAR		0x80	/* sesión de auditoría: autentica la respuesta */
+#define ST_ATTEST_CERTIFY	0x8017
+#define ST_ATTEST_CREATION	0x801A
+#define TPM_GENERATED		0xff544347
 
 #define OBJ_FIXEDTPM		(1u << 1)
 #define OBJ_FIXEDPARENT		(1u << 4)
@@ -203,11 +211,11 @@ static int distintos(const u8 *a, const u8 *b, size_t n)
 }
 
 /* -- Derivación de claves --------------------------------------------------- */
-static void kdfa(const u8 *clave, size_t nclave, const char *etiqueta,
+static SL_NOINLINE void kdfa(const u8 *clave, size_t nclave, const char *etiqueta,
 		 const u8 *u, size_t nu, const u8 *v, size_t nv,
 		 u8 *salida, size_t nsal)
 {
-	u8 buf[4 + 8 + 2 * TAM_NONCE + 4], h[32];
+	u8 buf[4 + 16 + 2 * 40 + 4], h[32];	/* etiquetas y contextos (nombres) */
 	size_t hecho = 0, ne = strlen(etiqueta) + 1;	/* con el 0 final */
 	struct esc e;
 	u32 i;
@@ -230,10 +238,10 @@ static void kdfa(const u8 *clave, size_t nclave, const char *etiqueta,
 }
 
 /* KDFe para la sal ECC: un solo bloque de 256 bits. */
-static void kdfe(const u8 z[32], const char *uso, const u8 u[32],
+static SL_NOINLINE void kdfe(const u8 z[32], const char *uso, const u8 u[32],
 		 const u8 v[32], u8 sal[32])
 {
-	u8 buf[4 + 32 + 8 + 32 + 32];
+	u8 buf[4 + 32 + 16 + 32 + 32];		/* etiquetas de hasta 15 + 1 */
 	struct esc e = { buf, 0, sizeof(buf), 0 };
 
 	e32(&e, 1);
@@ -319,6 +327,12 @@ struct orden {
 	const u8 *valor;	/* authValue de la entidad autorizada */
 	size_t nvalor;
 	u8 atributos;
+	/* Segunda sesión, para órdenes con dos autorizaciones (Certify,
+	 * ActivateCredential): misma cpHash, su propia clave. */
+	struct sesion *ses2;
+	const u8 *valor2;
+	size_t nvalor2;
+	u8 atributos2;
 	int nh_salida;
 	/* salida */
 	u32 h_salida;
@@ -330,10 +344,10 @@ static int ejecutar(struct sl_tpm *t, struct orden *o)
 {
 	struct esc e = { t->cmd, 0, sizeof(t->cmd), 0 };
 	u16 etiqueta = o->auth == AUTH_NINGUNA ? ST_NO_SESIONES : ST_SESIONES;
-	struct sesion *s = o->ses;
-	u8 hclave[64], hmac[32], resumen[32];
-	size_t nhclave = 0, nrsp;
-	u16 nhmac = 0;
+	struct sesion *s = o->ses, *s2 = o->ses2;
+	u8 hclave[64], hclave2[64], hmac[32], hmac2[32], resumen[32];
+	size_t nhclave = 0, nhclave2 = 0, nrsp;
+	u16 nhmac = 0, nhmac2 = 0;
 	const u8 *params = o->params;
 	struct lec l;
 	u16 rtag;
@@ -403,11 +417,42 @@ static int ejecutar(struct sl_tpm *t, struct orden *o)
 			sl_hmac_sha256(hclave, nhclave, t->rsp, h.n, hmac);
 			nhmac = 32;
 		}
-		e32(&e, 4 + 2 + TAM_NONCE + 1 + 2 + nhmac);
+		if (s2) {
+			rc = sl_aleatorio(s2->nonce_yo, TAM_NONCE);
+			if (rc)
+				goto fin;
+			memcpy(hclave2, s2->clave, s2->nclave);
+			nhclave2 = s2->nclave;
+			if (!s2->politica && o->nvalor2) {
+				if (o->nvalor2 > 32) {
+					rc = -EINVAL;
+					goto fin;
+				}
+				memcpy(hclave2 + nhclave2, o->valor2, o->nvalor2);
+				nhclave2 += o->nvalor2;
+			}
+			if (nhclave2) {
+				h = (struct esc){ t->rsp, 0, sizeof(t->rsp), 0 };
+				e_bytes(&h, resumen, 32);
+				e_bytes(&h, s2->nonce_yo, TAM_NONCE);
+				e_bytes(&h, s2->nonce_tpm, s2->nnonce_tpm);
+				e8(&h, o->atributos2);
+				sl_hmac_sha256(hclave2, nhclave2, t->rsp, h.n, hmac2);
+				nhmac2 = 32;
+			}
+		}
+		e32(&e, 4 + 2 + TAM_NONCE + 1 + 2 + nhmac +
+			(s2 ? 4 + 2 + TAM_NONCE + 1 + 2 + nhmac2 : 0));
 		e32(&e, s->handle);
 		e2b(&e, s->nonce_yo, TAM_NONCE);
 		e8(&e, o->atributos);
 		e2b(&e, hmac, nhmac);
+		if (s2) {
+			e32(&e, s2->handle);
+			e2b(&e, s2->nonce_yo, TAM_NONCE);
+			e8(&e, o->atributos2);
+			e2b(&e, hmac2, nhmac2);
+		}
 	}
 	e_bytes(&e, params, o->nparams);
 	if (e.mal) {
@@ -439,18 +484,45 @@ static int ejecutar(struct sl_tpm *t, struct orden *o)
 		o->h_salida = l32(&l);
 	if (rtag == ST_SESIONES) {
 		u32 np = l32(&l);
-		const u8 *nonce, *rhmac;
-		u16 nn, nrh;
-		u8 ratr;
+		const u8 *nonce, *rhmac, *nonce2 = NULL, *rhmac2 = NULL;
+		u16 nn, nrh, nn2 = 0, nrh2 = 0;
+		u8 ratr, ratr2 = 0;
 
 		o->rparams = (u8 *)l_bytes(&l, np);
 		o->nrparams = np;
 		nonce = l2b(&l, &nn);
 		ratr = l8(&l);
 		rhmac = l2b(&l, &nrh);
-		if (l.mal || nn > TAM_NONCE) {
+		if (o->auth == AUTH_SESION && s2) {
+			nonce2 = l2b(&l, &nn2);
+			ratr2 = l8(&l);
+			rhmac2 = l2b(&l, &nrh2);
+		}
+		if (l.mal || nn > TAM_NONCE || nn2 > TAM_NONCE) {
 			rc = -EPROTO;
 			goto fin;
+		}
+		if (o->auth == AUTH_SESION && s2) {
+			memcpy(s2->nonce_tpm, nonce2, nn2);
+			s2->nnonce_tpm = nn2;
+			if (nhclave2) {
+				struct esc h = { t->aux, 0, sizeof(t->aux), 0 };
+
+				e32(&h, 0);
+				e32(&h, o->cc);
+				e_bytes(&h, o->rparams, o->nrparams);
+				sl_sha256(t->aux, h.n, resumen);
+				h = (struct esc){ t->aux, 0, sizeof(t->aux), 0 };
+				e_bytes(&h, resumen, 32);
+				e_bytes(&h, s2->nonce_tpm, s2->nnonce_tpm);
+				e_bytes(&h, s2->nonce_yo, TAM_NONCE);
+				e8(&h, ratr2);
+				sl_hmac_sha256(hclave2, nhclave2, t->aux, h.n, hmac2);
+				if (nrh2 != 32 || distintos(hmac2, rhmac2, 32)) {
+					rc = -EBADMSG;
+					goto fin;
+				}
+			}
 		}
 		if (o->auth == AUTH_SESION) {
 			memcpy(s->nonce_tpm, nonce, nn);
@@ -494,6 +566,7 @@ static int ejecutar(struct sl_tpm *t, struct orden *o)
 	rc = 0;
 fin:
 	sl_borrar(hclave, sizeof(hclave));
+	sl_borrar(hclave2, sizeof(hclave2));
 	return rc;
 }
 
@@ -510,8 +583,8 @@ void sl_vaciar(struct sl_tpm *t, u32 handle)
 
 static int cargar_ek(struct sl_tpm *t);
 
-static int iniciar_sesion(struct sl_tpm *t, u8 tipo, int con_sal,
-			  struct sesion *s)
+static SL_NOINLINE int iniciar_sesion(struct sl_tpm *t, u8 tipo, int con_sal,
+				      struct sesion *s)
 {
 	u8 p[160], sal[32], pub[64], z[32];
 	struct esc e = { p, 0, sizeof(p), 0 };
@@ -868,6 +941,16 @@ const char *sl_explicar(int rc)
 		return "la EK que da el TPM no es la de su certificado (¿hay algo interpuesto en el bus?)";
 	case -EBADMSG:
 		return "la respuesta del TPM no es auténtica: su HMAC no cuadra (¿hay algo interpuesto en el bus?)";
+	case SL_E_ATEST_RETO:
+		return "atestación rechazada: no responde a este reto (¿repetida?)";
+	case SL_E_ATEST_CLAVES:
+		return "atestación rechazada: sus claves no son como las que crea el módulo";
+	case SL_E_ATEST_OBJETO:
+		return "atestación rechazada: lo certificado no es la clave que presenta";
+	case SL_E_ATEST_CREACION:
+		return "atestación rechazada: sus claves no se crearon en un arranque aprobado";
+	case SL_E_ATEST_FIRMA:
+		return "atestación rechazada: la firma no es de su clave K";
 	}
 	return NULL;
 }
@@ -951,10 +1034,16 @@ static int copiar_2b(struct lec *l, struct sl_blob *b)
 }
 
 /* TPM2_Create bajo la primaria; inSensitive viaja cifrado. */
+/*
+ * Con `crea_pcrs`, el TPM apunta en los datos de creación el estado de esos
+ * PCR y da un ticket con el que luego certifica que la clave se creó así
+ * (CertifyCreation): es lo que prueba que una clave es de Signet (SPEC 13.2).
+ */
 static int crear(struct sl_tpm *t, struct sesion *s, int ultima,
 		 const u8 *plantilla, size_t nplantilla,
 		 const u8 *auth, u16 nauth, const u8 *datos, u16 ndatos,
-		 struct sl_blob *pub, struct sl_blob *priv)
+		 const struct sl_pcrs *crea_pcrs, struct sl_blob *pub,
+		 struct sl_blob *priv, struct sl_blob *crea, struct sl_blob *ticket)
 {
 	u8 p[512];
 	struct esc e = { p, 0, sizeof(p), 0 };
@@ -967,7 +1056,10 @@ static int crear(struct sl_tpm *t, struct sesion *s, int ultima,
 	e2b(&e, datos, ndatos);
 	e2b(&e, plantilla, (u16)nplantilla);
 	e16(&e, 0);
-	e32(&e, 0);
+	if (crea_pcrs)
+		e_pcrs(&e, crea_pcrs);
+	else
+		e32(&e, 0);
 	if (e.mal) {
 		rc = -E2BIG;
 		goto fin;
@@ -986,6 +1078,23 @@ static int crear(struct sl_tpm *t, struct sesion *s, int ultima,
 	rc = copiar_2b(&l, priv);
 	if (!rc)
 		rc = copiar_2b(&l, pub);
+	if (!rc && crea && ticket) {
+		size_t ini;
+		u16 n;
+
+		rc = copiar_2b(&l, crea);		/* TPM2B_CREATION_DATA */
+		l2b(&l, &n);				/* creationHash */
+		ini = l.pos;				/* TPMT_TK_CREATION */
+		l16(&l);
+		l32(&l);
+		l2b(&l, &n);
+		if (!rc && (l.mal || l.pos - ini > SL_MAX_BLOB))
+			rc = -EPROTO;
+		if (!rc) {
+			memcpy(ticket->datos, l.b + ini, l.pos - ini);
+			ticket->n = (u16)(l.pos - ini);
+		}
+	}
 fin:
 	sl_borrar(p, sizeof(p));
 	return rc;
@@ -1370,11 +1479,13 @@ static void a_be64(u8 *b, u64 v)
 	p32(b + 4, (u32)v);
 }
 
-int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
+int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
+		    const struct sl_pcrs *fijos,
 		    u8 secreto[SL_TAM_SECRETO], u64 *base,
 		    struct sl_blob *d_pub, struct sl_blob *d_priv,
 		    struct sl_blob *k_pub, struct sl_blob *k_priv,
-		    struct sl_blob *o_pub, struct sl_blob *o_priv)
+		    struct sl_blob *o_pub, struct sl_blob *o_priv,
+		    struct sl_blob crea[4])
 {
 	u8 pol[32], pl[96], nombre_k[34], datos[SL_TAM_SECRETO + 8];
 	struct esc e;
@@ -1417,8 +1528,8 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
 	e16(&e, 2048);
 	e32(&e, 0);
 	e16(&e, 0);
-	rc = crear(t, &s, 0, pl, e.n, secreto, SL_TAM_SECRETO, NULL, 0,
-		   d_pub, d_priv);
+	rc = crear(t, &s, 0, pl, e.n, secreto, SL_TAM_SECRETO, NULL, 0, fase,
+		   d_pub, d_priv, crea ? &crea[0] : NULL, crea ? &crea[1] : NULL);
 	if (rc)
 		goto fin;
 
@@ -1435,8 +1546,8 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
 	e16(&e, 2048);
 	e32(&e, 0);
 	e16(&e, 0);
-	rc = crear(t, &s, 0, pl, e.n, secreto, SL_TAM_SECRETO, NULL, 0,
-		   k_pub, k_priv);
+	rc = crear(t, &s, 0, pl, e.n, secreto, SL_TAM_SECRETO, NULL, 0, fase,
+		   k_pub, k_priv, crea ? &crea[2] : NULL, crea ? &crea[3] : NULL);
 	if (rc)
 		goto fin;
 	nombre_de(k_pub->datos + 2, k_pub->n - 2u, nombre_k);
@@ -1454,7 +1565,8 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
 	e2b(&e, pol, 32);
 	e16(&e, ALG_NULL);
 	e16(&e, 0);
-	rc = crear(t, &s, 1, pl, e.n, NULL, 0, datos, sizeof(datos), o_pub, o_priv);
+	rc = crear(t, &s, 1, pl, e.n, NULL, 0, datos, sizeof(datos), NULL, o_pub, o_priv,
+		   NULL, NULL);
 	sl_borrar(datos, sizeof(datos));
 	if (!rc)
 		s.handle = 0;		/* la última orden ha cerrado la sesión */
@@ -1489,7 +1601,8 @@ int sl_sellar_o(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO], u64 base,
 	e2b(&e, politica, 32);
 	e16(&e, ALG_NULL);
 	e16(&e, 0);
-	rc = crear(t, &s, 1, pl, e.n, NULL, 0, datos, sizeof(datos), o_pub, o_priv);
+	rc = crear(t, &s, 1, pl, e.n, NULL, 0, datos, sizeof(datos), NULL, o_pub, o_priv,
+		   NULL, NULL);
 	sl_borrar(datos, sizeof(datos));
 	if (!rc)
 		s.handle = 0;
@@ -1766,8 +1879,8 @@ int sl_desenvolver(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		   const u8 *etiqueta, size_t netiqueta,
 		   u8 *clave, size_t cap, size_t *nclave)
 {
-	u8 p[600], nombre[34];
-	struct esc e = { p, 0, sizeof(p), 0 };
+	u8 *p = t->tmp, nombre[34];
+	struct esc e = { p, 0, sizeof(t->tmp), 0 };
 	struct sesion s = { 0 };
 	struct orden o = { .cc = CC_RSA_DECRYPT, .nh = 1, .auth = AUTH_SESION,
 			   .atributos = SA_CIFRAR };
@@ -1948,5 +2061,444 @@ int sl_leer_pcr(struct sl_tpm *t, unsigned int pcr, u8 valor[32])
 	if (l.mal || nd != 32)
 		return -EPROTO;
 	memcpy(valor, d, 32);
+	return 0;
+}
+
+
+/* -- Emparejamiento: reto, atestación y copia de la licencia (SPEC 13) ------- */
+
+/* Atributos y módulo de una clave RSA-2048 (TPM2B_PUBLIC). */
+static int rsa_de_publica(const struct sl_blob *pub, u32 *atributos, u16 *npolitica,
+			  u8 modulo[256])
+{
+	struct lec l = { pub->datos, pub->n, 0, 0 };
+	const u8 *m;
+	u16 nm;
+
+	l16(&l);
+	if (l16(&l) != ALG_RSA || l16(&l) != ALG_SHA256)
+		return -EINVAL;
+	*atributos = l32(&l);
+	l2b(&l, npolitica);
+	if (l16(&l) != ALG_NULL) {		/* simétrico */
+		l16(&l);
+		l16(&l);
+	}
+	if (l16(&l) != ALG_NULL)		/* esquema */
+		l16(&l);
+	if (l16(&l) != 2048)
+		return -EINVAL;
+	l32(&l);				/* exponente (0 = 65537) */
+	m = l2b(&l, &nm);
+	if (l.mal || nm != 256)
+		return -EINVAL;
+	memcpy(modulo, m, 256);
+	return 0;
+}
+
+/* Carga solo la parte pública de una clave RSA-2048. */
+static int cargar_rsa(struct sl_tpm *t, const u8 modulo[256], u32 atributos,
+		      u16 esquema, u32 *handle, u8 nombre[34])
+{
+	u8 pl[320], p[340];
+	struct esc ep = { pl, 0, sizeof(pl), 0 };
+	struct esc e = { p, 0, sizeof(p), 0 };
+	struct orden o = { .cc = CC_LOAD_EXTERNAL, .nh_salida = 1 };
+	int rc;
+
+	e16(&ep, ALG_RSA);
+	e16(&ep, ALG_SHA256);
+	e32(&ep, atributos);
+	e16(&ep, 0);
+	e16(&ep, ALG_NULL);
+	e16(&ep, esquema);
+	if (esquema != ALG_NULL)
+		e16(&ep, ALG_SHA256);
+	e16(&ep, 2048);
+	e32(&ep, 0);
+	e2b(&ep, modulo, 256);
+	e16(&e, 0);
+	e2b(&e, pl, (u16)ep.n);
+	e32(&e, RH_NULL);
+	if (ep.mal || e.mal)
+		return -E2BIG;
+	o.params = p;
+	o.nparams = e.n;
+	rc = ejecutar(t, &o);
+	if (rc)
+		return rc;
+	*handle = o.h_salida;
+	nombre_de(pl, ep.n, nombre);
+	return 0;
+}
+
+int sl_reto(const u8 ek_xy[64], const struct sl_blob *k_pub, struct sl_reto *r)
+{
+	static const u8 iv[16];
+	u8 nombre[34], pub[64], z[32], semilla[32], kenc[16], kint[32], b[68];
+	u8 *c = r->cred, *s = r->secreto;
+	int rc;
+
+	if (sl_nombre_de_publica(k_pub, nombre))
+		return -EINVAL;
+	rc = sl_aleatorio(r->nonce, 32) ?: sl_ecdh_p256(ek_xy, pub, z);
+	if (rc)
+		return rc;
+	/* MakeCredential, como el TPM: semilla por ECDH con la EK; la credencial
+	 * (el nonce) cifrada con KDFa("STORAGE", nombre de K) y con su HMAC. */
+	kdfe(z, "IDENTITY", pub, ek_xy, semilla);
+	kdfa(semilla, 32, "STORAGE", nombre, 34, NULL, 0, kenc, 16);
+	kdfa(semilla, 32, "INTEGRITY", NULL, 0, NULL, 0, kint, 32);
+	b[0] = 0;
+	b[1] = 32;
+	memcpy(b + 2, r->nonce, 32);
+	rc = aes128_cfb(kenc, iv, b, 34, 1);
+	if (rc)
+		goto fin;
+	memcpy(b + 34, nombre, 34);
+	/* TPM2B_ID_OBJECT: HMAC(encIdentity || nombre) y encIdentity. */
+	c[0] = 0;
+	c[1] = 2 + 32 + 34;
+	c[2] = 0;
+	c[3] = 32;
+	sl_hmac_sha256(kint, 32, b, 68, c + 4);
+	memcpy(c + 36, b, 34);
+	/* TPM2B_ENCRYPTED_SECRET: el punto efímero. */
+	s[0] = 0;
+	s[1] = 2 + 32 + 2 + 32;
+	s[2] = 0;
+	s[3] = 32;
+	memcpy(s + 4, pub, 32);
+	s[36] = 0;
+	s[37] = 32;
+	memcpy(s + 38, pub + 32, 32);
+fin:
+	sl_borrar(z, sizeof(z));
+	sl_borrar(semilla, sizeof(semilla));
+	sl_borrar(kenc, sizeof(kenc));
+	sl_borrar(kint, sizeof(kint));
+	return rc;
+}
+
+/* PolicySecret(endorsement): lo que pide la política de la EK. */
+static int politica_endoso(struct sl_tpm *t, u32 sesion)
+{
+	u8 p[10];
+	struct esc e = { p, 0, sizeof(p), 0 };
+	struct orden o = { .cc = CC_POLICY_SECRET, .nh = 2, .auth = AUTH_PW };
+
+	e16(&e, 0);	/* nonceTPM */
+	e16(&e, 0);	/* cpHashA */
+	e16(&e, 0);	/* policyRef */
+	e32(&e, 0);	/* expiration */
+	o.handles[0] = RH_ENDORSEMENT;
+	o.handles[1] = sesion;
+	o.params = p;
+	o.nparams = e.n;
+	return ejecutar(t, &o);
+}
+
+/* CertifyCreation(objeto) firmado por K (sesión con S). */
+static int certificar_creacion(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+			       u32 hk, const u8 nk[34], u32 hobj, const u8 nobj[34],
+			       const struct sl_blob *crea, const struct sl_blob *ticket,
+			       const u8 datos[32], u8 *attest, u16 *nattest, u8 firma[256])
+{
+	struct sesion s = { 0 };
+	u8 *p = t->tmp, h[32];
+	struct esc e = { p, 0, sizeof(t->tmp), 0 };
+	struct orden o = { .cc = CC_CERTIFY_CREATION, .nh = 2, .auth = AUTH_SESION };
+	struct lec l;
+	const u8 *x;
+	u16 nx;
+	int rc;
+
+	if (crea->n < 2 || ticket->n < 8)
+		return -EINVAL;
+	sl_sha256(crea->datos + 2, crea->n - 2u, h);	/* creationHash */
+	e2b(&e, datos, 32);
+	e2b(&e, h, 32);
+	e16(&e, ALG_RSASSA);
+	e16(&e, ALG_SHA256);
+	e_bytes(&e, ticket->datos, ticket->n);
+	if (e.mal)
+		return -E2BIG;
+	rc = iniciar_sesion(t, SE_HMAC, 1, &s);
+	if (rc)
+		return rc;
+	o.handles[0] = hk;
+	o.handles[1] = hobj;
+	o.nombres[0] = nk;
+	o.nnombres[0] = 34;
+	o.nombres[1] = nobj;
+	o.nnombres[1] = 34;
+	o.params = p;
+	o.nparams = e.n;
+	o.ses = &s;
+	o.valor = secreto;
+	o.nvalor = SL_TAM_SECRETO;
+	rc = ejecutar(t, &o);
+	if (rc) {
+		sl_vaciar(t, s.handle);
+		return rc;
+	}
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	x = l2b(&l, &nx);
+	if (l.mal || nx > SL_MAX_ATTEST)
+		return -EPROTO;
+	memcpy(attest, x, nx);
+	*nattest = nx;
+	if (l16(&l) != ALG_RSASSA || l16(&l) != ALG_SHA256)
+		return -EPROTO;
+	x = l2b(&l, &nx);
+	if (l.mal || nx != 256)
+		return -EPROTO;
+	memcpy(firma, x, 256);
+	return 0;
+}
+
+int sl_atestar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+	       const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+	       const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+	       const struct sl_blob crea[4], const struct sl_reto *r,
+	       const u8 datos[32], struct sl_atestacion *a)
+{
+	struct sesion sk = { 0 }, sp = { 0 };
+	struct orden o;
+	struct esc e;
+	struct lec l;
+	u8 *p = t->tmp, nk[34], nd[34], nek[34], xy[64];
+	u32 hk = 0, hd = 0, hek = 0;
+	const u8 *x;
+	u16 nx;
+	int rc;
+
+	rc = sl_primaria(t);
+	if (rc)
+		return rc;
+	rc = cargar(t, k_pub, k_priv, &hk, nk);
+	if (!rc)
+		rc = cargar(t, d_pub, d_priv, &hd, nd);
+	sl_soltar(t);		/* K y D se quedan; la primaria ya no hace falta */
+	if (rc)
+		goto fin;
+
+	/* 1. ActivateCredential: K (con S) y la EK (con su política). */
+	rc = iniciar_sesion(t, SE_HMAC, 1, &sk);
+	if (!rc)
+		rc = iniciar_sesion(t, SE_POLICY, 0, &sp);
+	if (!rc)
+		rc = crear_primaria(t, RH_ENDORSEMENT, plantilla_ek, sizeof(plantilla_ek),
+				    &hek, xy, nek);
+	if (!rc && (!t->ek_ok || distintos(xy, t->ek_xy, 64)))
+		rc = SL_E_EK_DISTINTA;
+	if (!rc)
+		rc = politica_endoso(t, sp.handle);
+	if (rc)
+		goto fin;
+	e = (struct esc){ p, 0, sizeof(t->tmp), 0 };
+	e_bytes(&e, r->cred, sizeof(r->cred));
+	e_bytes(&e, r->secreto, sizeof(r->secreto));
+	o = (struct orden){ .cc = CC_ACTIVATE_CRED, .nh = 2, .auth = AUTH_SESION };
+	o.handles[0] = hk;
+	o.handles[1] = hek;
+	o.nombres[0] = nk;
+	o.nnombres[0] = 34;
+	o.nombres[1] = nek;
+	o.nnombres[1] = 34;
+	o.params = p;
+	o.nparams = e.n;
+	o.ses = &sk;
+	o.valor = secreto;
+	o.nvalor = SL_TAM_SECRETO;
+	o.ses2 = &sp;
+	rc = ejecutar(t, &o);
+	if (rc)
+		goto fin;
+	sk.handle = sp.handle = 0;	/* sin continueSession: ya no existen */
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	x = l2b(&l, &nx);
+	if (l.mal || nx != 32) {
+		rc = -EPROTO;
+		goto fin;
+	}
+	memcpy(a->credencial, x, 32);
+	sl_vaciar(t, hek);
+	hek = 0;
+
+	/* 2. Cómo se crearon D y K, firmado por K. */
+	rc = certificar_creacion(t, secreto, hk, nk, hd, nd, &crea[0], &crea[1], datos,
+				 a->attest[0], &a->nattest[0], a->firma[0]);
+	if (!rc)
+		rc = certificar_creacion(t, secreto, hk, nk, hk, nk, &crea[2], &crea[3], datos,
+					 a->attest[1], &a->nattest[1], a->firma[1]);
+fin:
+	sl_vaciar(t, sk.handle);
+	sl_vaciar(t, sp.handle);
+	sl_vaciar(t, hek);
+	sl_vaciar(t, hd);
+	sl_vaciar(t, hk);
+	return rc;
+}
+
+/*
+ * Una atestación de creación: generada por un TPM, con nuestros datos, del
+ * objeto `pub` y de los datos de creación `crea`, que dicen que se creó con
+ * el PCR de fase en un estado válido.
+ */
+static int comprobar_creacion(const u8 *attest, u16 nattest, const struct sl_blob *pub,
+			      const struct sl_blob *crea, const struct sl_pcrs *fase,
+			      const u8 (*validos)[32], int nvalidos, const u8 datos[32])
+{
+	struct lec l = { attest, nattest, 0, 0 };
+	u8 nombre[34], h[32], hv[32];
+	const u8 *x;
+	u16 nx;
+	int i, valido = 0;
+
+	if (sl_nombre_de_publica(pub, nombre) || crea->n < 2)
+		return SL_E_ATEST_CLAVES;
+	sl_sha256(crea->datos + 2, crea->n - 2u, h);
+	if (l32(&l) != TPM_GENERATED || l16(&l) != ST_ATTEST_CREATION)
+		return SL_E_ATEST_FIRMA;
+	const u8 *extra;
+	u16 nextra;
+
+	l2b(&l, &nx);				/* qualifiedSigner */
+	extra = l2b(&l, &nextra);		/* extraData */
+	l_bytes(&l, 8 + 4 + 4 + 1 + 8);		/* clockInfo, firmwareVersion */
+	x = l2b(&l, &nx);			/* objectName: primero, por el motivo */
+	if (l.mal || nx != 34 || distintos(x, nombre, 34))
+		return SL_E_ATEST_OBJETO;
+	if (nextra != 32 || distintos(extra, datos, 32))
+		return SL_E_ATEST_RETO;
+	x = l2b(&l, &nx);			/* creationHash */
+	if (l.mal || nx != 32 || distintos(x, h, 32))
+		return SL_E_ATEST_CREACION;
+
+	/* TPMS_CREATION_DATA: solo el PCR de fase, y en un estado válido. */
+	l = (struct lec){ crea->datos + 2, crea->n - 2u, 0, 0 };
+	if (l32(&l) != 1 || l16(&l) != ALG_SHA256 || l8(&l) != 3)
+		return SL_E_ATEST_CREACION;
+	x = l_bytes(&l, 3);
+	if (l.mal || memcmp(x, fase->mapa, 3))
+		return SL_E_ATEST_CREACION;
+	x = l2b(&l, &nx);			/* pcrDigest = H(valor del PCR) */
+	if (l.mal || nx != 32)
+		return SL_E_ATEST_CREACION;
+	for (i = 0; i < nvalidos && !valido; i++) {
+		sl_sha256(validos[i], 32, hv);
+		valido = !distintos(hv, x, 32);
+	}
+	return valido ? 0 : SL_E_ATEST_CREACION;
+}
+
+int sl_comprobar_atestacion(struct sl_tpm *t, const struct sl_reto *r,
+			    const struct sl_blob *k_pub, const struct sl_blob *d_pub,
+			    const struct sl_blob *crea_d, const struct sl_blob *crea_k,
+			    const struct sl_pcrs *fase, const u8 (*validos)[32],
+			    int nvalidos, const u8 datos[32],
+			    const struct sl_atestacion *a)
+{
+	const u32 fijos = OBJ_FIXEDTPM | OBJ_FIXEDPARENT | OBJ_SENSITIVEDATAORIGIN |
+			  OBJ_USERWITHAUTH;
+	u8 modulo_k[256], modulo_d[256], nombre[34], resumen[32];
+	u32 atr_k, atr_d, h = 0;
+	u16 pol_k, pol_d;
+	int i, rc;
+
+	/* 1. K_B está en el TPM de la EK comprobada: sacó el secreto del reto. */
+	if (distintos(a->credencial, r->nonce, 32))
+		return SL_E_ATEST_RETO;
+	/* 2. Atributos de las claves que crea el módulo, sin política. */
+	if (rsa_de_publica(k_pub, &atr_k, &pol_k, modulo_k) ||
+	    rsa_de_publica(d_pub, &atr_d, &pol_d, modulo_d) || pol_k || pol_d ||
+	    (atr_k & (fijos | OBJ_SIGN | OBJ_DECRYPT | OBJ_ADMINWITHPOLICY)) != (fijos | OBJ_SIGN) ||
+	    (atr_d & (fijos | OBJ_SIGN | OBJ_DECRYPT | OBJ_ADMINWITHPOLICY)) != (fijos | OBJ_DECRYPT))
+		return SL_E_ATEST_CLAVES;
+	/* 3. D_B y K_B se crearon en un arranque aprobado, antes de cerrar la fase:
+	 *    solo el módulo pudo crearlas, y su authValue es S. */
+	rc = comprobar_creacion(a->attest[0], a->nattest[0], d_pub, crea_d, fase,
+				validos, nvalidos, datos) ?:
+	     comprobar_creacion(a->attest[1], a->nattest[1], k_pub, crea_k, fase,
+				validos, nvalidos, datos);
+	if (rc)
+		return rc;
+	/* 4. Las dos firmas son de K_B. */
+	rc = cargar_rsa(t, modulo_k, OBJ_USERWITHAUTH | OBJ_SIGN, ALG_RSASSA, &h, nombre);
+	for (i = 0; !rc && i < 2; i++) {
+		sl_sha256(a->attest[i], a->nattest[i], resumen);
+		rc = verificar(t, h, resumen, a->firma[i], NULL, NULL);
+	}
+	sl_vaciar(t, h);
+	return rc ? SL_E_ATEST_FIRMA : 0;
+}
+
+int sl_reenvolver(struct sl_tpm *t, const u8 *clave, size_t nclave,
+		  const struct sl_blob *d_destino, const u8 *etiqueta, size_t netiqueta,
+		  u8 salida[256])
+{
+	struct sesion s = { 0 };
+	u8 modulo[256], nombre[34], p[64 + 2 + 4 + 64];
+	struct esc e = { p, 0, sizeof(p), 0 };
+	struct orden o;
+	struct lec l;
+	const u8 *x;
+	u32 atr, h = 0;
+	u16 pol, nx;
+	int rc;
+
+	if (nclave > 64 || netiqueta > 64 ||
+	    rsa_de_publica(d_destino, &atr, &pol, modulo))
+		return -EINVAL;
+	rc = cargar_rsa(t, modulo, OBJ_USERWITHAUTH | OBJ_DECRYPT, ALG_NULL, &h, nombre);
+	/* Sesión con sal solo para cifrar la clave en el bus (no autoriza nada). */
+	if (!rc)
+		rc = iniciar_sesion(t, SE_HMAC, 1, &s);
+	if (rc)
+		goto fin;
+	e2b(&e, clave, (u16)nclave);
+	e16(&e, ALG_OAEP);
+	e16(&e, ALG_SHA256);
+	e2b(&e, etiqueta, (u16)netiqueta);
+	o = (struct orden){ .cc = CC_RSA_ENCRYPT, .nh = 1, .auth = AUTH_SESION,
+			    .atributos = SA_DESCIFRAR };
+	o.handles[0] = h;
+	o.nombres[0] = nombre;
+	o.nnombres[0] = 34;
+	o.params = p;
+	o.nparams = e.n;
+	o.ses = &s;
+	rc = ejecutar(t, &o);
+	sl_borrar(p, sizeof(p));
+	if (rc)
+		goto fin;
+	s.handle = 0;
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	x = l2b(&l, &nx);
+	if (l.mal || nx != 256) {
+		rc = -EPROTO;
+		goto fin;
+	}
+	memcpy(salida, x, 256);
+fin:
+	sl_vaciar(t, s.handle);
+	sl_vaciar(t, h);
+	return rc;
+}
+
+int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n)
+{
+	u32 indices[SL_MAX_CADENA];
+	size_t m;
+	int i, k;
+
+	if (nv_leer_todo(t, SL_NV_EK_CERT, buf, cap, n))
+		return SL_E_SIN_CERT;
+	k = nv_cadena(t, indices);
+	for (i = 0; i < k; i++) {
+		if (!nv_leer_todo(t, indices[i], buf + *n, cap - *n, &m))
+			*n += m;
+	}
 	return 0;
 }

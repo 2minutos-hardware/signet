@@ -31,6 +31,13 @@ typedef int16_t s16;
 typedef int32_t s32;
 #endif
 
+/* Para que funciones con búferes grandes no se metan en otras (pila del kernel). */
+#ifdef __KERNEL__
+#define SL_NOINLINE noinline
+#else
+#define SL_NOINLINE __attribute__((noinline))
+#endif
+
 void sl_sha256(const u8 *datos, size_t n, u8 salida[32]);
 void sl_hmac_sha256(const u8 *clave, size_t nclave, const u8 *datos, size_t n,
 		    u8 salida[32]);

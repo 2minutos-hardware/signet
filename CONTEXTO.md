@@ -137,13 +137,22 @@ Conclusiones sobre los niveles:
 Si solo sonara en **un** dispositivo, nadie lo compraría (lección de iTunes
 con DRM y de Microsoft PlaysForSure/Zune). Decisión:
 
-- La música se sella a una **llave personal** (chip seguro en USB, tarjeta NFC,
-  anillo o móvil) protegida con **PIN o huella** y bloqueo tras varios intentos.
+- La música se sella a una **llave personal** protegida con **PIN o huella** y
+  bloqueo tras varios intentos. **Decidido (02-12-2026):** la llave es un papel
+  que hace uno de tus dispositivos Signet (PC con TPM, móvil o coche con TEE),
+  sin hardware extra; un chip aparte (tarjeta NFC JavaCard) queda como opción.
+  Diseño completo en `SPEC.md`, sección 13.
 - Los dispositivos (coche, PC, auriculares) se **emparejan** con la llave
   (hasta N), sin internet, y guardan su propia copia sellada.
-- **Transferencia, préstamo y reventa** de chip a chip con **contador
-  antirrepetición** dentro del chip (para que clonar la memoria del USB antes
-  de transferir no sirva). PIN y tiempo de espera para transferencias masivas.
+- **Transferencia, préstamo y reventa** de llave a llave, **solo en local**
+  (decidido el 02-12-2026; sin registro online), con **contador
+  antirrepetición** en el entorno seguro. PIN y tiempo de espera para
+  transferencias masivas.
+- **Emparejar exige atestación:** antes de copiar una compra, la llave
+  comprueba que el otro dispositivo es Signet de verdad (EK con certificado,
+  ActivateCredential y CertifyCreation: sus claves se crearon en un arranque
+  aprobado). Prototipo en el núcleo TPM (`n2/pruebas/prueba_emparejar.sh`);
+  falta llevarlo al módulo.
 - **Recuperación**: llave de respaldo, código de recuperación impreso o
   servicio online opcional.
 - **Robo**: sin PIN no sirve de nada; los dispositivos ya emparejados siguen

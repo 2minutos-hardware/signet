@@ -239,8 +239,10 @@ static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 		goto fin;
 	}
 	signet_pcrs_fijos(&fijos);
-	rc = sl_aprovisionar(t, &fijos, secreto, &base, &b[0], &b[1], &b[2], &b[3],
-			     &b[4], &b[5]);
+	/* Sin datos de creación de momento: el emparejamiento aún no está en el
+	 * módulo (véase SPEC 13). */
+	rc = sl_aprovisionar(t, NULL, &fijos, secreto, &base, &b[0], &b[1], &b[2], &b[3],
+			     &b[4], &b[5], NULL);
 	tpm_cerrar(t, chip);
 	if (rc) {
 		motivo(f, "aprovisionar: %s (0x%lx)", explicar_tpm(rc), rc);

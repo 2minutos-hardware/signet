@@ -59,6 +59,12 @@
 #define SL_E_SIN_CERT	(-ENOKEY)	/* no hay certificado de la EK */
 #define SL_E_CADENA	(-EKEYREJECTED)	/* no lleva a una raíz de confianza */
 #define SL_E_EK_DISTINTA (-EBADE)	/* la EK no es la del certificado */
+/* Atestación rechazada (emparejamiento), por motivos. */
+#define SL_E_ATEST_RETO		(-0x5301)	/* no resolvió este reto */
+#define SL_E_ATEST_CLAVES	(-0x5302)	/* K o D no son como las del módulo */
+#define SL_E_ATEST_OBJETO	(-0x5303)	/* lo certificado no es la clave dada */
+#define SL_E_ATEST_CREACION	(-0x5304)	/* creadas fuera de un arranque aprobado */
+#define SL_E_ATEST_FIRMA	(-0x5305)	/* la firma no es de K */
 /* Texto de esos errores, o NULL si `rc` no es uno de ellos. */
 const char *sl_explicar(int rc);
 
@@ -77,6 +83,7 @@ struct sl_tpm {
 	const struct sl_der *intermedios;
 	int nintermedios;
 	u8 certs[SL_TAM_CERTS];
+	u8 tmp[2048];		/* para montar órdenes largas (emparejamiento) */
 	u8 cmd[SL_TAM_ORDEN];
 	u8 rsp[SL_TAM_ORDEN];
 	u8 aux[SL_TAM_ORDEN];
@@ -141,13 +148,20 @@ int sl_primaria(struct sl_tpm *t);
 void sl_soltar(struct sl_tpm *t);
 void sl_vaciar(struct sl_tpm *t, u32 handle);
 
-/* Crea C, D, K y O. Devuelve S y la base del contador; los blobs (cifrados
- * por el TPM) los guarda el usuario. */
-int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fijos,
+/*
+ * Crea C, D, K y O. Devuelve S y la base del contador; los blobs (cifrados
+ * por el TPM) los guarda el usuario. Si `crea` no es NULL, D y K se crean
+ * apuntando el PCR de fase (`fase`), y `crea` recibe sus datos de creación y
+ * tickets (D: [0] y [1]; K: [2] y [3]), con los que luego se prueba que son
+ * claves de Signet (sl_atestar).
+ */
+int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
+		    const struct sl_pcrs *fijos,
 		    u8 secreto[SL_TAM_SECRETO], u64 *base,
 		    struct sl_blob *d_pub, struct sl_blob *d_priv,
 		    struct sl_blob *k_pub, struct sl_blob *k_priv,
-		    struct sl_blob *o_pub, struct sl_blob *o_priv);
+		    struct sl_blob *o_pub, struct sl_blob *o_priv,
+		    struct sl_blob crea[4]);
 
 /*
  * Desprecinta S y la base. Solo funciona si el PCR de fase actual es el de
@@ -232,6 +246,60 @@ int sl_desenvolver(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
  * bytes en hexadecimal (16 caracteres + '\0'). Igual que en Python.
  */
 int sl_id_dispositivo(const struct sl_blob *d_pub, char id[17]);
+
+/*
+ * Emparejamiento (SPEC 13.2 y 13.3). La llave le pone un reto al dispositivo
+ * B para su EK (comprobada con su certificado) y su clave de firma K_B; B lo
+ * resuelve con ActivateCredential (prueba que K_B está en ese TPM) y firma con
+ * K_B un Certify de su D_B; la llave lo comprueba y le envuelve la clave de la
+ * canción para D_B sin sacarla de su entorno seguro.
+ */
+#define SL_TAM_CRED		(2 + 2 + 32 + 2 + 32)	/* TPM2B_ID_OBJECT */
+#define SL_TAM_SECRETO_CRED	(2 + 2 + 32 + 2 + 32)	/* TPM2B_ENCRYPTED_SECRET (ECC) */
+#define SL_TAM_RETO		(32 + SL_TAM_CRED + SL_TAM_SECRETO_CRED)
+#define SL_MAX_ATTEST		256
+struct sl_reto {
+	u8 nonce[32];
+	u8 cred[SL_TAM_CRED];
+	u8 secreto[SL_TAM_SECRETO_CRED];
+};
+struct sl_atestacion {
+	u8 credencial[32];		/* lo que sacó ActivateCredential */
+	/* TPMS_ATTEST de CertifyCreation de D_B y de K_B, firmados por K_B */
+	u8 attest[2][SL_MAX_ATTEST];
+	u16 nattest[2];
+	u8 firma[2][256];
+};
+/* Reto para la EK de B (x||y ya comprobada) y su K_B. Sin TPM. */
+int sl_reto(const u8 ek_xy[64], const struct sl_blob *k_pub, struct sl_reto *r);
+/*
+ * B: resuelve el reto (ActivateCredential: K_B está en el TPM de su EK) y
+ * certifica con K_B cómo se crearon D_B y K_B (CertifyCreation), con `datos`.
+ * `crea`: los datos de creación y tickets de sl_aprovisionar.
+ */
+int sl_atestar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+	       const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+	       const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+	       const struct sl_blob crea[4], const struct sl_reto *r,
+	       const u8 datos[32], struct sl_atestacion *a);
+/*
+ * La llave: comprueba la atestación de B, también que D_B y K_B se crearon
+ * con el PCR de fase en uno de los estados `validos` (enter-initrd de una UKI
+ * aprobada: solo el initramfs aprobado, es decir, el módulo, pudo crearlas).
+ * `crea_d` y `crea_k`: los datos de creación que manda B. 0 o -EKEYREJECTED.
+ */
+int sl_comprobar_atestacion(struct sl_tpm *t, const struct sl_reto *r,
+			    const struct sl_blob *k_pub, const struct sl_blob *d_pub,
+			    const struct sl_blob *crea_d, const struct sl_blob *crea_k,
+			    const struct sl_pcrs *fase, const u8 (*validos)[32],
+			    int nvalidos, const u8 datos[32],
+			    const struct sl_atestacion *a);
+/* Envuelve `clave` para la D de destino (RSA-OAEP con etiqueta) en el TPM. */
+int sl_reenvolver(struct sl_tpm *t, const u8 *clave, size_t nclave,
+		  const struct sl_blob *d_destino, const u8 *etiqueta, size_t netiqueta,
+		  u8 salida[256]);
+/* EK del TPM: su certificado y los intermedios de NV, DER seguidos. */
+int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 
 /* Etiqueta OAEP de las reglas: hex(SHA-256(reglas)[:16]) + '\0' (33 bytes). */
 #define SL_TAM_ETIQUETA 33

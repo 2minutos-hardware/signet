@@ -34,6 +34,9 @@ jobs:
       - name: Núcleo de signet.ko contra swtpm (21 pasos, ataques incluidos)
         run: n2/pruebas/prueba_nucleo.sh
 
+      - name: Emparejamiento entre dos dispositivos (atestación y ataques)
+        run: n2/pruebas/prueba_emparejar.sh
+
       - name: Demostración N3 (dos TPM simulados)
         run: |
           ./demo.sh 2>&1 | tee demo.log

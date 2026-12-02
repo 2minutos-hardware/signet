@@ -120,6 +120,13 @@ Shown in the demos:
   - reading kernel or secure-world memory;
   - recording through a loopback sound card.
 - Purchases survive a boot-image update and a `dbx` update.
+- Pairing (in the TPM core, with two swtpm devices): the personal key checks
+  that another device is a genuine Signet device before copying it a
+  purchase, and the copy is made without the song key leaving secure
+  hardware. A device whose keys were created outside an approved boot (for
+  example by root, with a password it knows) is refused. The rest of the
+  ownership design (lending, resale, recovery) is in
+  [SPEC.md](SPEC.md#13-ownership-personal-key-pairing-and-transfer-draft).
 
 Not shown:
 

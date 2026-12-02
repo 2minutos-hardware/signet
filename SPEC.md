@@ -26,8 +26,9 @@ v0.1 they are in Spanish, as in the prototype.
 10. [Level N2 profile: TPM and measured boot](#10-level-n2-profile-tpm-and-measured-boot)
 11. [Level N1 profile: TEE](#11-level-n1-profile-tee)
 12. [Security considerations](#12-security-considerations)
-13. [Not yet specified](#13-not-yet-specified)
-14. [Test vectors](#14-test-vectors)
+13. [Ownership: personal key, pairing and transfer (draft)](#13-ownership-personal-key-pairing-and-transfer-draft)
+14. [Not yet specified](#14-not-yet-specified)
+15. [Test vectors](#15-test-vectors)
 
 ## 1. Goals and threat model
 
@@ -133,7 +134,7 @@ The label signs the whole file, licence included, so the store signs on the
 label's behalf (or holds a label-delegated key). Players MUST verify the
 signature with the label's public key before playing and MUST refuse a file
 whose signature does not verify. How players obtain and trust label keys is
-not specified in v0.1 (section 13).
+not specified in v0.1 (section 14).
 
 ## 5. Rules record (SGR1)
 
@@ -222,7 +223,7 @@ the derivative of each candidate's sequence over a range of offsets. The
 reference detector reports `z ≈ 320` on the speaker output, `z ≈ 120` after a
 simulated analogue re-recording and `z ≈ 4` on unmarked audio. A commercial
 deployment needs a psychoacoustic model and robustness to lossy compression
-and resampling (section 13).
+and resampling (section 14).
 
 ## 9. Player requirements (all levels)
 
@@ -334,7 +335,7 @@ device's directory. They are encrypted by the TPM and useless without it.
 
 PCR 7 records the Secure Boot state and keys. PCR 14 records shim's MOK list.
 Both are fixed for the life of a provisioning (re-sealing after `dbx`
-updates is in section 13). The kernel, initramfs and command line are not
+updates is in section 10.6). The kernel, initramfs and command line are not
 pinned directly: the boot image is pinned through PCR 11 and approvals.
 
 ### 10.5 Approvals and revocation
@@ -474,7 +475,7 @@ decrypted audio.
 
 - **The analogue hole** cannot be closed, so the design makes copying
   traceable rather than impossible. The watermark in v0.1 is a demonstration
-  and is not yet robust (section 13).
+  and is not yet robust (section 14).
 - **A compromised authority key** allows booting any image with access to S
   on every N2 device. Authorities SHOULD keep this key in an HSM, as
   distributions do for their Secure Boot keys.
@@ -489,14 +490,159 @@ decrypted audio.
   (10.5). Like the authority key, it SHOULD be kept in an HSM.
 - **Denial of service** is always possible: deleting the blobs or the
   counter locks the device, which then needs re-provisioning. Recovering
-  purchases after that requires the personal key (section 13).
+  purchases after that relies on the personal key (section 13).
 - Everything has been tested in emulators only (QEMU, OVMF, swtpm, OP-TEE).
 
-## 13. Not yet specified
+## 13. Ownership: personal key, pairing and transfer (draft)
+
+This section is a design for review. Attestation and pairing (13.2 and
+13.3) are prototyped in the TPM core and tested with two swtpm devices
+(`n2/pruebas/prueba_emparejar.sh`), but not yet in the kernel module; the
+rest is described so that it can be criticised before it is built.
+
+A purchase that only plays on one device is not ownership. The owner needs to
+play it on all their devices, keep it when a device breaks, and lend or sell
+it, all without an account and without internet. The rest of this section
+explains how.
+
+### 13.1 The personal key
+
+The **personal key** is a role, not a separate gadget: one of the owner's
+Signet devices at level N2 or N1 (the PC, the phone, the car) plays it, with
+its secure environment doing all the work. A dedicated chip (for example an
+NFC JavaCard) MAY play the same role later, under the same rules.
+
+The device that holds the key keeps, in its secure environment:
+
+- the **owner identity** `T`: an Ed25519 key pair derived from a 32-byte
+  recovery seed that is shown to the owner once, as words, at setup
+  (13.6). `T` identifies the owner (it signs pairings, transfers and
+  revocations). It never decrypts music;
+- the **pairing table**: up to `N` paired devices (`N` = 8 in the reference),
+  each with its device ID, level and a pairing serial;
+- the **transfer counter**: a monotonic counter (a TPM NV counter at N2,
+  secure storage with a counter at N1) used against replay (13.5).
+
+At N2 all of this is kept in an NV index whose authValue is S, so only the Signet module in an approved boot can use or change it.
+The owner confirms every pairing and transfer with a PIN, which the secure
+environment checks with a retry limit (a TPM dictionary-attack-protected
+object at N2).
+
+Purchases are made to the personal key: the store sells the licence to the
+key device's device key (section 6), exactly as today.
+
+### 13.2 Device attestation
+
+Before a key gives a device a copy, the device MUST prove that its device key
+lives in genuine secure hardware and can only be used by Signet at the level
+it claims. Otherwise a program could pose as a device and receive the content
+key in the clear.
+
+At N2 the device B proves it with its TPM:
+
+1. **The TPM is genuine:** B sends its EK certificate chain, which the key
+   verifies as in 10.3.
+2. **K_B lives in that TPM:** the key runs `TPM2_MakeCredential` with B's EK
+   and the name of B's signing key K_B, over a fresh secret. Only that TPM can
+   recover the secret with `TPM2_ActivateCredential`, and only if K_B is
+   loaded in it. B returns the secret.
+3. **D_B and K_B were created by Signet:** an authValue cannot be attested,
+   so a key with the right attributes but a password known to root would
+   look the same. What can be attested is *how a key was created*. The
+   module creates D_B and K_B at provisioning with PCR 11 recorded in their
+   creation data (`creationPCR`), while PCR 11 is in an approved
+   `enter-initrd` state, where only the approved initramfs runs. B's module
+   signs `TPM2_CertifyCreation` of D_B and of K_B with K_B, with qualifying
+   data `H(nonce || level || device ID)`. The TPM only certifies creation
+   data that it produced itself (creation ticket).
+
+The key checks:
+- the secret;
+- that D_B and K_B have the attributes and empty policy of the keys the
+  module creates;
+- that each certified object is the key presented (its name) and that its
+  creation data is the one given (its hash);
+- that the creation data records only PCR 11, with a value the key accepts
+  (the `enter-initrd` state of an approved UKI);
+- both signatures, and the level.
+
+A key that root creates after the phase is closed records another PCR 11
+and is refused. At N1 the TA's device
+key needs an equivalent device certificate from the SoC vendor; that is not
+specified yet. N3 devices cannot be attested, and only receive N3 releases.
+
+### 13.3 Pairing
+
+Pairing is local (USB, Bluetooth, NFC or a file), and is confirmed with the
+owner's PIN on the key:
+
+1. B sends its attestation (13.2) and D_B's public key.
+2. The key verifies it and adds B to its table. If the table is full, it
+   refuses.
+3. The key signs a pairing record with `T`:
+   `{owner T, device ID, level, pairing serial, date}`.
+4. For each purchase whose minimum level is at most B's level, the key
+   re-wraps the content key for D_B **inside its secure environment**. At N2,
+   the module unwraps it with D_key in the TPM and encrypts it to D_B with
+   `TPM2_RSA_Encrypt` (OAEP, same label: section 6.3), with parameter
+   encryption. The content key never leaves the kernel and the two TPMs.
+   Each copy carries the purchase ID and a copy serial.
+
+A paired device plays its copies offline, like any licence.
+
+### 13.4 Copies that cannot come back from a backup
+
+A licence is a file, and anyone can keep a backup of it. Releasing a copy
+(to unpair a device or to sell the purchase) only means something if the
+device refuses that copy afterwards. Each device therefore keeps, in its
+secure environment, the list of copy serials it has **released**, and MUST
+refuse to open a released copy. At N2 that list lives in an NV index with S
+as its authValue: an NV index cannot be rolled back by copying files.
+
+To release a copy, the device's module adds its serial to the list and signs
+a **release receipt** with K_B: `{purchase, copy serial, device ID}`. The key
+accepts receipts only from devices in its table.
+
+### 13.5 Lending and resale
+
+Both are local, from one personal key to another, and work like this:
+
+1. The selling key gathers release receipts for **every** copy of the
+   purchase it handed out. A copy on a device that is lost or never returns
+   blocks the sale of that purchase. This is the price of working offline.
+2. It releases its own copy as well, increments its transfer counter, and
+   signs a transfer record with `T`:
+   `{purchase, from T, to T', counter value, kind, expiry for loans}`.
+3. It re-wraps the content key for the buyer's key device, attested as in
+   13.2, the same way as for pairing.
+
+The transfer counter makes each transfer record unique and ordered, so a
+transfer cannot be replayed or duplicated from a copied state. Loans carry an
+expiry: when it passes, the borrower's key stops opening the copy and gives
+the purchase back with a release receipt. Mass transfers can be slowed down
+with a PIN and a delay between transfers.
+
+### 13.6 Recovery and theft
+
+- **Losing a paired device** costs nothing: its copies stay unusable
+  elsewhere, and the key can unpair it without a receipt. That spends one of
+  a limited number of "unpairings without a receipt" (4 in the reference),
+  so it cannot be used to get unlimited devices.
+- **Losing the key device:** the recovery seed restores `T` on a new key
+  device. The store, if the owner wants it (internet is optional), re-sells
+  the owner's purchases to the new key on proof of `T`. Without the store,
+  any paired device MAY be promoted to key: it holds copies of everything
+  that was paired to it, and the owner proves ownership with `T`.
+- **Theft:** without the PIN the key is useless. The new key signs, with
+  `T`, a dated revocation of the old key device. Stores and other keys refuse
+  transfers from it, and a leak with its watermark after that date points at
+  the thief, not at the owner.
+
+## 14. Not yet specified
 
 - FLAC with selective encryption, and other codecs.
-- A personal key with device pairing, so purchases survive the loss of a
-  device, and the lending and resale protocol (`transferible`).
+- The formats of the ownership records of section 13, attestation at N1,
+  and a dedicated chip as personal key.
 - Distribution and revocation of label keys and of device keys.
 - Re-sealing O for PCR 7 changes other than `dbx` (`db`, `KEK`, SBAT
   policy), and for PCR 14 (MOK list) changes.
@@ -506,7 +652,7 @@ decrypted audio.
   psychoacoustic model.
 - A secure audio path for N1 on real hardware, and Bluetooth at N2.
 
-## 14. Test vectors
+## 15. Test vectors
 
 Rules record for N2, 2 channels, 44100 Hz, 4410 samples per frame, 100
 frames, Bluetooth allowed, not transferable:

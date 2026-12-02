@@ -21,6 +21,11 @@
  *   prueba_nucleo PUERTO contador
  *   prueba_nucleo PUERTO pcr N
  *   prueba_nucleo PUERTO ek                  comprueba la EK con su certificado
+ *   prueba_nucleo PUERTO identidad DIR       DIR/identidad.der: certificado de la EK y cadena
+ *   prueba_nucleo - reto DIR_B SALIDA        la llave: comprueba la EK de B y le pone un reto
+ *   arrancar ... -a RETO NIVEL SALIDA        B: resuelve el reto y certifica su D con K
+ *   arrancar ... -e RETO DIR_B NIVEL ATESTACIÓN LICENCIA REGLAS SALIDA
+ *                                            la llave: comprueba a B y le copia la licencia
  *   prueba_nucleo PUERTO reiniciar-pcr       pone a cero el PCR de fase (si es 16 o 23)
  *
  * SIGNET_INTERMEDIOS=ARCHIVO: intermedios de la cadena de la EK que no están
@@ -41,8 +46,35 @@
 
 static struct sl_tpm t;
 
+static void morir(const char *que, int rc);
+static void leer(const char *dir, const char *nombre, u8 *b, size_t cap, size_t *n);
+
+/* datos del Certify: H(nonce || nivel || ID de D_B) */
+static void datos_atestacion(const u8 nonce[32], unsigned int nivel,
+			     const struct sl_blob *d_pub, u8 datos[32])
+{
+	u8 b[32 + 1 + 16];
+	char id[17];
+
+	sl_id_dispositivo(d_pub, id);
+	memcpy(b, nonce, 32);
+	b[32] = (u8)nivel;
+	memcpy(b + 33, id, 16);
+	sl_sha256(b, sizeof(b), datos);
+}
+
+static void leer_reto(const char *ruta, struct sl_reto *r)
+{
+	size_t n;
+
+	leer(NULL, ruta, (u8 *)r, sizeof(*r), &n);
+	if (n != SL_TAM_RETO)
+		morir(ruta, -EINVAL);
+}
+
 static void morir(const char *que, int rc)
 {
+	fflush(stdout);
 	if (rc > 0)
 		fprintf(stderr, "%s: el TPM responde 0x%03x\n", que, rc);
 	else if (sl_explicar(rc))
@@ -189,10 +221,16 @@ int main(int argc, char **argv)
 	signet_pcrs_fijos(&fijos);
 
 	if (!strcmp(argv[2], "aprovisionar") && argc >= 4) {
-		rc = sl_aprovisionar(&t, &fijos, secreto, &base, &dpub, &dpriv,
-				     &kpub, &kpriv, &opub, &opriv);
+		static struct sl_blob crea[4];
+
+		rc = sl_aprovisionar(&t, &fase, &fijos, secreto, &base, &dpub, &dpriv,
+				     &kpub, &kpriv, &opub, &opriv, crea);
 		if (rc)
 			morir("aprovisionar", rc);
+		escribir_blob(argv[3], "d.crea", &crea[0]);
+		escribir_blob(argv[3], "d.ticket", &crea[1]);
+		escribir_blob(argv[3], "k.crea", &crea[2]);
+		escribir_blob(argv[3], "k.ticket", &crea[3]);
 		escribir_blob(argv[3], "d.pub", &dpub);
 		escribir_blob(argv[3], "d.priv", &dpriv);
 		escribir_blob(argv[3], "k.pub", &kpub);
@@ -222,6 +260,50 @@ int main(int argc, char **argv)
 		for (i = 0; i < 8; i++)
 			printf("%02x", t.ek_xy[i]);
 		printf("…\n");
+		return 0;
+	}
+	if (!strcmp(argv[2], "identidad") && argc == 4) {
+		static u8 b[SL_TAM_CERTS];
+		size_t n;
+		FILE *f;
+		char ruta[600];
+
+		rc = sl_exportar_ek(&t, b, sizeof(b), &n);
+		if (rc)
+			morir("identidad", rc);
+		snprintf(ruta, sizeof(ruta), "%s/identidad.der", argv[3]);
+		f = fopen(ruta, "wb");
+		if (!f || fwrite(b, 1, n, f) != n)
+			morir(ruta, -EIO);
+		fclose(f);
+		printf("EK y cadena del TPM en %s (%zu bytes)\n", ruta, n);
+		return 0;
+	}
+	if (!strcmp(argv[2], "reto") && argc == 5) {
+		static u8 b[SL_TAM_CERTS];
+		struct sl_der der[SL_MAX_CADENA + 1];
+		struct sl_reto r;
+		u8 xy[64];
+		size_t n;
+		int k;
+		FILE *f;
+
+		leer(argv[3], "identidad.der", b, sizeof(b), &n);
+		k = sl_partir_der(b, n, der, SL_MAX_CADENA + 1);
+		/* el primero es el de la EK; los demás, su cadena (más los de disco) */
+		for (i = 0; i < t.nintermedios && k < SL_MAX_CADENA + 1; i++)
+			der[k++] = t.intermedios[i];
+		if (k < 1 || sl_verificar_ek(&der[0], der + 1, k - 1, xy))
+			morir("reto", SL_E_CADENA);
+		leer_blob(argv[3], "k.pub", &kpub);
+		rc = sl_reto(xy, &kpub, &r);
+		if (rc)
+			morir("reto", rc);
+		f = fopen(argv[4], "wb");
+		if (!f || fwrite(&r, 1, sizeof(r), f) != sizeof(r))
+			morir(argv[4], -EIO);
+		fclose(f);
+		printf("EK de B comprobada; reto para su K en %s\n", argv[4]);
 		return 0;
 	}
 	if (!strcmp(argv[2], "reiniciar-pcr") && argc == 3) {
@@ -303,6 +385,92 @@ int main(int argc, char **argv)
 		printf("fase cerrada (PCR %d: \"%s\")\n", SIGNET_PCR_FASE, SIGNET_FASE_SALIR);
 		if (!abierto)
 			morir("desprecintar", -EACCES);
+		for (i = 4; i < argc; i++) {
+			struct sl_reto r;
+			struct sl_atestacion a;
+			u8 datos[32];
+			FILE *f;
+
+			if (!strcmp(argv[i], "-a") && i + 3 < argc) {
+				/* B: resuelve el reto y certifica su D con K. */
+				static struct sl_blob crea[4];
+
+				leer_reto(argv[i + 1], &r);
+				leer_blob(argv[3], "d.pub", &dpub);
+				leer_blob(argv[3], "d.priv", &dpriv);
+				leer_blob(argv[3], "d.crea", &crea[0]);
+				leer_blob(argv[3], "d.ticket", &crea[1]);
+				leer_blob(argv[3], "k.crea", &crea[2]);
+				leer_blob(argv[3], "k.ticket", &crea[3]);
+				datos_atestacion(r.nonce, (unsigned int)atoi(argv[i + 2]), &dpub, datos);
+				rc = sl_atestar(&t, secreto, &kpub, &kpriv, &dpub, &dpriv, crea, &r,
+						datos, &a);
+				if (rc)
+					morir("atestar", rc);
+				f = fopen(argv[i + 3], "wb");
+				if (!f || fwrite(&a, 1, sizeof(a), f) != sizeof(a))
+					morir(argv[i + 3], -EIO);
+				fclose(f);
+				printf("atestación de este dispositivo en %s\n", argv[i + 3]);
+			} else if (!strcmp(argv[i], "-e") && i + 7 < argc) {
+				/* La llave: comprueba a B y le copia la licencia. */
+				static struct sl_blob kb, db, cd, ck;
+				static u8 validos[16][32];
+				u8 lic[512], reglas[64], et[SL_TAM_ETIQUETA], clave[256], copia[256];
+				unsigned int nivel = (unsigned int)atoi(argv[i + 3]);
+				size_t nl, nr, nc, na;
+				int nvalidos = 0;
+				char dir_v[600], ruta_v[1200];
+				struct dirent *dv;
+				DIR *dd;
+
+				leer_reto(argv[i + 1], &r);
+				leer_blob(argv[i + 2], "k.pub", &kb);
+				leer_blob(argv[i + 2], "d.pub", &db);
+				leer_blob(argv[i + 2], "d.crea", &cd);
+				leer_blob(argv[i + 2], "k.crea", &ck);
+				leer(NULL, argv[i + 4], (u8 *)&a, sizeof(a), &na);
+				/* Estados de arranque que esta llave acepta: los de sus
+				 * aprobaciones locales (enter-initrd de UKI aprobadas). */
+				snprintf(dir_v, sizeof(dir_v), "%s/locales", argv[3]);
+				dd = opendir(dir_v);
+				while (dd && nvalidos < 16 && (dv = readdir(dd))) {
+					struct sl_aprobacion_local alv;
+
+					snprintf(ruta_v, sizeof(ruta_v), "%s/%s", dir_v, dv->d_name);
+					if (strstr(dv->d_name, ".apl") && !leer_apl(ruta_v, &alv))
+						memcpy(validos[nvalidos++], alv.pcr, 32);
+				}
+				if (dd)
+					closedir(dd);
+				datos_atestacion(r.nonce, nivel, &db, datos);
+				rc = sl_comprobar_atestacion(&t, &r, &kb, &db, &cd, &ck, &fase,
+							     (const u8 (*)[32])validos, nvalidos,
+							     datos, &a);
+				if (rc)
+					morir("comprobar la atestación de B", rc);
+				printf("B es un dispositivo Signet de verdad (nivel %u)\n", nivel);
+				leer(NULL, argv[i + 5], lic, sizeof(lic), &nl);
+				leer(NULL, argv[i + 6], reglas, sizeof(reglas), &nr);
+				if (nr < 6 || reglas[5] > nivel)
+					morir("emparejar: el lanzamiento exige un nivel mayor que el de B", -EPERM);
+				leer_blob(argv[3], "d.pub", &dpub);
+				leer_blob(argv[3], "d.priv", &dpriv);
+				sl_etiqueta_reglas(reglas, nr, et);
+				rc = sl_desenvolver(&t, secreto, &dpub, &dpriv, lic, nl,
+						    et, sizeof(et), clave, sizeof(clave), &nc);
+				if (!rc)
+					rc = sl_reenvolver(&t, clave, nc, &db, et, sizeof(et), copia);
+				sl_borrar(clave, sizeof(clave));
+				if (rc)
+					morir("copiar la licencia", rc);
+				f = fopen(argv[i + 7], "wb");
+				if (!f || fwrite(copia, 1, 256, f) != 256)
+					morir(argv[i + 7], -EIO);
+				fclose(f);
+				printf("licencia copiada para B en %s\n", argv[i + 7]);
+			}
+		}
 		for (i = 4; i < argc; i++) {
 			u8 lic[512], reglas[64], et[SL_TAM_ETIQUETA], clave[256], h[32];
 			size_t nl, nr, nc, j;
