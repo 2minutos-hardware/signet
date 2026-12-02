@@ -17,14 +17,26 @@ cd "$RAIZ"
 
 titulo() { echo; echo "━━━━━━━━ $* ━━━━━━━━"; }
 # Muestra la fase de arranque y la tarea de la VM (y los avisos de consola.py).
-vm() {
-  local tarea="$1"; shift
-  cp "$VM/tareas/$tarea" "$C/tarea.sh"
-  python3 "$VM/consola.py" "$@" 2>&1 | awk '
+filtrar() {
+  awk '
     /\[consola\]/ { print; fflush(); next }
     /arranque listo/ { p = 1; sub(/.*== signet-vm: /, "  [VM] "); print; fflush(); next }
     /fin de la tarea/ { p = 0; next }
     p && !/^[[:space:]]*$/ && !/esys/ && !/TPM error/ { print; fflush() }'
+}
+vm() {
+  local tarea="$1"; shift
+  cp "$VM/tareas/$tarea" "$C/tarea.sh"
+  python3 "$VM/consola.py" "$@" 2>&1 | filtrar
+}
+# B, el segundo dispositivo (emparejamiento): su TPM, su carpeta compartida y
+# una copia del firmware (con la MOK ya registrada); arranca con la UKI v2.
+CB="$VM/compartido_b"
+vm_b() {
+  local tarea="$1"; shift
+  cp "$VM/tareas/$tarea" "$CB/tarea.sh"
+  python3 "$VM/consola.py" --tpm tpm_b --compartido "$CB" --vars OVMF_VARS_b.fd \
+    --uki "$U/uki_v2.efi" "$@" 2>&1 | sed 's/signet-vm: arranque listo/signet-vm: [B] arranque listo/' | filtrar
 }
 
 [[ -r "$VM/esp/vmlinuz" ]] || { echo "Antes: n2/vm/construir.sh"; exit 1; }
@@ -144,5 +156,33 @@ vm autoaprobar.sh --uki "$U/uki_v2.efi"
 echo
 echo "  Arranque con la UKI v3:"
 vm arranque_alterado.sh
+
+titulo "18. EMPAREJAR: B, otro dispositivo del mismo dueño (con su propio TPM), recibe una copia"
+rm -rf "$CB" "$VM/estado/tpm_b" "$VM/estado/OVMF_VARS_b.fd" "$C/emparejar"
+mkdir -p "$CB" "$C/emparejar/B"
+cp -r "$C/aprobaciones" "$CB/"
+cp "$C/cancion.signet" "$C/firma.pub" "$CB/"
+cp "$VM/estado/OVMF_VARS.fd" "$VM/estado/OVMF_VARS_b.fd"
+touch "$CB/aprovisionar"
+echo "  B se aprovisiona y da su identidad (la EK de su TPM, con su certificado):"
+vm_b identidad.sh
+$S n2-dispositivo "$CB/dispositivo" --nombre "Coche de Ana (B)"
+for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CB/dispositivo/$f" "$C/emparejar/B/"; done
+echo
+echo "  La llave comprueba la EK de B y le pone un reto (firmado con su S):"
+vm reto.sh
+cp "$C/emparejar/reto.bin" "$CB/"
+echo
+echo "  B resuelve el reto y atestigua que sus claves son de Signet:"
+vm_b atestar.sh
+cp "$CB/atestacion.bin" "$C/emparejar/"
+echo
+echo "  La llave comprueba a B y le copia la licencia:"
+vm copiar.sh
+cp "$C/emparejar/licencia_b.bin" "$CB/"
+
+titulo "19. B reproduce la compra con su copia; lo que suena lleva la marca de B"
+vm_b reproducir_copia.sh
+$S detectar "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" | tail -3
 
 titulo "Fin"

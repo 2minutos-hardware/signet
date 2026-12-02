@@ -63,7 +63,10 @@ Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
 8. **revoca la UKI v1 en dbx sin perder la compra** (el módulo vuelve a
    sellar S para el PCR 7 nuevo) y comprueba que shim ya no la arranca;
 9. **la UKI v3 se autoaprueba**: firmada por la fundación, sin aprobación de
-   la autoridad; una firmada por otra clave o modificada, no.
+   la autoridad; una firmada por otra clave o modificada, no;
+10. **empareja un segundo dispositivo** (otra VM con su propio TPM, en
+   `compartido_b/`): la llave comprueba que es Signet de verdad y le copia la
+   compra, que suena con la marca del segundo.
 
 La misma demo corre en GitHub Actions (`.github/workflows/n2-vm.yml`), en un
 contenedor de Ubuntu 26.10 con KVM, en cada cambio de `n2/` y cada lunes.
@@ -110,6 +113,8 @@ Opciones de `consola.py`:
 - `--sin-secureboot`: variables de firmware sin claves.
 - `--vars OTRO.fd`: otra copia de las variables de firmware.
 - `--clave-mok CONTRASEÑA`: para pasar por MokManager.
+- `--tpm NOMBRE` y `--compartido CARPETA`: otro dispositivo, con su TPM
+  (`estado/NOMBRE`) y su carpeta compartida.
 
 ## Avisos
 

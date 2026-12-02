@@ -446,6 +446,7 @@ The reference module exposes `/dev/signet` with these ioctls:
 - `REVOCAR`: apply an SGV1 record;
 - `RESELLAR`: return O' for the PCR 7 after a `dbx` update (10.6);
 - `APROBAR_UKI`: self-approve a UKI signed by the foundation (10.5);
+- `IDENTIDAD`, `RETO`, `ATESTAR`, `COPIAR`: pairing (13.2, 13.3);
 - `CERRAR`: extend `leave-initrd`;
 - `ABRIR`: D's blobs, the licence, the rules and the ALSA output.
 
@@ -496,9 +497,11 @@ decrypted audio.
 ## 13. Ownership: personal key, pairing and transfer (draft)
 
 This section is a design for review. Attestation and pairing (13.2 and
-13.3) are prototyped in the TPM core and tested with two swtpm devices
-(`n2/pruebas/prueba_emparejar.sh`), but not yet in the kernel module; the
-rest is described so that it can be criticised before it is built.
+13.3) work in the N2 kernel module and are tested in two VMs, each with its
+own TPM (steps 18 and 19 of `n2/demo_vm.sh`), and in the TPM core with two
+swtpm devices (`n2/pruebas/prueba_emparejar.sh`). The pairing table, PIN,
+owner identity `T` and the rest are described so that they can be criticised
+before they are built.
 
 A purchase that only plays on one device is not ownership. The owner needs to
 play it on all their devices, keep it when a device breaks, and lend or sell
@@ -556,7 +559,14 @@ At N2 the device B proves it with its TPM:
    data `H(nonce || level || device ID)`. The TPM only certifies creation
    data that it produced itself (creation ticket).
 
+The key's challenge travels through untrusted storage (and the key may
+reboot before the answer arrives), so the key authenticates it: it carries
+B's EK, the name of K_B and a MAC computed with S. The key only accepts
+answers to challenges it issued; otherwise root could write a challenge
+whose secret it already knows and fake the proof that K_B is in B's TPM.
+
 The key checks:
+- that the challenge is its own;
 - the secret;
 - that D_B and K_B have the attributes and empty policy of the keys the
   module creates;
@@ -588,7 +598,9 @@ owner's PIN on the key:
    encryption. The content key never leaves the kernel and the two TPMs.
    Each copy carries the purchase ID and a copy serial.
 
-A paired device plays its copies offline, like any licence.
+A paired device plays its copies offline, like any licence. A copy cannot
+replace the licence inside the `.signet` file, because the label's signature
+covers it: it travels as a separate file, and the player uses it instead.
 
 ### 13.4 Copies that cannot come back from a backup
 

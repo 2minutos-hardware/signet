@@ -2502,3 +2502,34 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n)
 	}
 	return 0;
 }
+
+void sl_datos_atestacion(const u8 nonce[32], unsigned int nivel,
+			 const struct sl_blob *d_pub, u8 datos[32])
+{
+	u8 b[32 + 1 + 16];
+	char id[17] = "";
+
+	sl_id_dispositivo(d_pub, id);
+	memcpy(b, nonce, 32);
+	b[32] = (u8)nivel;
+	memcpy(b + 33, id, 16);
+	sl_sha256(b, sizeof(b), datos);
+}
+
+int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,
+			 const u8 *apr, size_t n, u8 (*validos)[32], int max)
+{
+	struct sl_aprobacion ap;
+	u8 resumen[32];
+	size_t p;
+	int k = 0;
+
+	for (p = 0; p + SL_TAM_APROBACION <= n && k < max; p += SL_TAM_APROBACION) {
+		if (sl_leer_aprobacion(apr + p, SL_TAM_APROBACION, &ap))
+			continue;
+		sl_mensaje_aprobacion(&ap, resumen);
+		if (!firma_de_autoridad(t, a, resumen, ap.firma))
+			memcpy(validos[k++], ap.pcr, 32);
+	}
+	return k;
+}

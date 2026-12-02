@@ -298,6 +298,16 @@ int sl_comprobar_atestacion(struct sl_tpm *t, const struct sl_reto *r,
 int sl_reenvolver(struct sl_tpm *t, const u8 *clave, size_t nclave,
 		  const struct sl_blob *d_destino, const u8 *etiqueta, size_t netiqueta,
 		  u8 salida[256]);
+/* Lo que va en el CertifyCreation: H(nonce || nivel || ID de D_B). */
+void sl_datos_atestacion(const u8 nonce[32], unsigned int nivel,
+			 const struct sl_blob *d_pub, u8 datos[32]);
+/*
+ * De una serie de aprobaciones de la autoridad (SGA1 seguidas), los PCR de
+ * fase de las que tienen la firma buena: los estados de arranque en los que
+ * se aceptan las claves de un dispositivo que se empareja. Devuelve cuántos.
+ */
+int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,
+			 const u8 *apr, size_t n, u8 (*validos)[32], int max);
 /* EK del TPM: su certificado y los intermedios de NV, DER seguidos. */
 int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 

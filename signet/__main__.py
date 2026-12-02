@@ -416,8 +416,12 @@ def cmd_n2_reproducir(a):
     print(f"  ✓ firma de la discográfica válida: «{cab['metadatos']['titulo']}» de {cab['metadatos']['artista']}")
     m = _modulo()
     try:
+        # Con --licencia, la copia hecha para este dispositivo al emparejarlo
+        # (la del archivo es para el dispositivo que lo compró).
+        licencia = (open(a.licencia, "rb").read() if a.licencia
+                    else formato.unb64(cab["licencia"]["clave_envuelta"]))
         m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
-                formato.unb64(cab["licencia"]["clave_envuelta"]),
+                licencia,
                 formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp)
         print(f"  ✓ el módulo ha abierto la canción: {m.estado()['motivo']}")
         for t in tramas:
@@ -512,6 +516,7 @@ def main():
     x.add_argument("--confianza", required=True, help="firma.pub de la discográfica")
     x.add_argument("--tarjeta", type=int, default=0)
     x.add_argument("--disp", type=int, default=0)
+    x.add_argument("--licencia", help="copia de la licencia para este dispositivo (emparejado)")
     x.set_defaults(f=cmd_n2_reproducir)
 
     a = p.parse_args()

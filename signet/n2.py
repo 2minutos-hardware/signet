@@ -24,7 +24,8 @@ class _Estado(ctypes.Structure):
                 ("id", ctypes.c_char * 24), ("motivo", ctypes.c_char * 160)]
 
 
-BLOBS = ("d_pub", "d_priv", "k_pub", "k_priv", "o_pub", "o_priv")
+BLOBS = ("d_pub", "d_priv", "k_pub", "k_priv", "o_pub", "o_priv",
+         "d_crea", "d_ticket", "k_crea", "k_ticket")
 
 
 class _Aprovisionar(ctypes.Structure):

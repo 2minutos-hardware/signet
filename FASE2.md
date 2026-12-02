@@ -445,6 +445,39 @@ no se aprueba. `n2/pruebas/prueba_uki.c` comprueba en espacio de usuario el
 hash (contra `hash-to-efi-sig-list`), el PCR 11 (contra `systemd-measure`) y
 la firma.
 
+## Emparejamiento (SPEC 13)
+
+La llave personal es un papel de uno de tus dispositivos. Para darle a otro
+dispositivo B una copia de una compra, la llave L tiene que saber que B es
+Signet de verdad; si no, un programa recibiría la clave de la canción en
+claro. Cuatro ioctls (`signet-arranque identidad`, `reto`, `atestar` y
+`copiar`):
+
+1. **Identidad:** B da el certificado de su EK y su cadena.
+2. **Reto:** L comprueba la EK de B y hace `MakeCredential` en software para
+   esa EK y el nombre de K_B. El reto lleva un MAC con S: L solo acepta
+   respuestas a retos suyos, aunque pasen por el disco y L se reinicie.
+3. **Atestación:** B hace `ActivateCredential` (K_B está en el TPM de esa EK)
+   y `CertifyCreation` de D_B y de K_B, firmados por K_B, con
+   H(nonce, su nivel real, su ID).
+4. **Copia:** L comprueba todo, también que D_B y K_B **se crearon con el PCR
+   11 en un `enter-initrd` aprobado** (las aprobaciones de la autoridad), y
+   copia la licencia para D_B con `RSA_Encrypt` en su TPM. La clave de la
+   canción no sale del kernel.
+
+**El hallazgo del camino:** un authValue no se puede atestiguar. Root podría
+crear en el TPM de B claves con los mismos atributos y una contraseña suya, y
+pasar ActivateCredential y Certify. Lo que se puede atestiguar es cómo se creó
+una clave: el módulo crea D y K al aprovisionar con el PCR de fase en sus
+datos de creación (`creationPCR`), y una clave creada después por root lleva
+otro PCR 11. `n2/pruebas/prueba_emparejar.sh` prueba ese ataque y otros tres;
+la demo de la VM (pasos 18 y 19) empareja dos VM, cada una con su TPM: B no
+puede abrir la compra antes, un reto falsificado no vale, y después B
+reproduce con su copia y lo que suena lleva su marca.
+
+Falta: la tabla de emparejados con PIN y la identidad del dueño, los recibos
+de liberación, el préstamo y la reventa (SPEC 13.1, 13.4 y 13.5).
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |

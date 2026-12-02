@@ -21,6 +21,7 @@
  * audio se descifra, se marca con el ID del dispositivo y va directo a ALSA.
  * Véase FASE2.md.
  */
+#include <crypto/utils.h>
 #include <linux/key.h>
 #include <linux/verification.h>
 #include <linux/vmalloc.h>
@@ -212,12 +213,12 @@ static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 	struct sl_blob *b;
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
-	struct sl_pcrs fijos;
+	struct sl_pcrs fijos, fase;
 	long rc;
 
 	if (copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;
-	b = kcalloc(6, sizeof(*b), GFP_KERNEL);
+	b = kcalloc(10, sizeof(*b), GFP_KERNEL);
 	if (!b)
 		return -ENOMEM;
 	mutex_lock(&global);
@@ -239,10 +240,11 @@ static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 		goto fin;
 	}
 	signet_pcrs_fijos(&fijos);
-	/* Sin datos de creación de momento: el emparejamiento aún no está en el
-	 * módulo (véase SPEC 13). */
-	rc = sl_aprovisionar(t, NULL, &fijos, secreto, &base, &b[0], &b[1], &b[2], &b[3],
-			     &b[4], &b[5], NULL);
+	signet_pcrs_fase(&fase);
+	/* D y K se crean apuntando el PCR de fase (enter-initrd de esta UKI): así
+	 * otro dispositivo puede comprobar que son claves de Signet (SPEC 13.2). */
+	rc = sl_aprovisionar(t, &fase, &fijos, secreto, &base, &b[0], &b[1], &b[2], &b[3],
+			     &b[4], &b[5], &b[6]);
 	tpm_cerrar(t, chip);
 	if (rc) {
 		motivo(f, "aprovisionar: %s (0x%lx)", explicar_tpm(rc), rc);
@@ -253,7 +255,9 @@ static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 	version_actual = 0;
 	rc = blob_a_usuario(&a.d_pub, &b[0]) ?: blob_a_usuario(&a.d_priv, &b[1]) ?:
 	     blob_a_usuario(&a.k_pub, &b[2]) ?: blob_a_usuario(&a.k_priv, &b[3]) ?:
-	     blob_a_usuario(&a.o_pub, &b[4]) ?: blob_a_usuario(&a.o_priv, &b[5]);
+	     blob_a_usuario(&a.o_pub, &b[4]) ?: blob_a_usuario(&a.o_priv, &b[5]) ?:
+	     blob_a_usuario(&a.d_crea, &b[6]) ?: blob_a_usuario(&a.d_ticket, &b[7]) ?:
+	     blob_a_usuario(&a.k_crea, &b[8]) ?: blob_a_usuario(&a.k_ticket, &b[9]);
 	if (!rc && copy_to_user(arg, &a, sizeof(a)))
 		rc = -EFAULT;
 	if (!rc)
@@ -602,6 +606,319 @@ static long op_intermedios(struct signet_fd *f, void __user *arg)
 	mutex_unlock(&global);
 	motivo(f, "%d intermedios de la EK desde disco", n);
 	return 0;
+}
+
+/* -- Emparejamiento (SPEC 13.2 y 13.3) ------------------------------------------ */
+/*
+ * El reto que pone esta llave, con la EK de B y el nombre de K_B, y un MAC con
+ * S: así la llave solo acepta retos que puso ella, aunque pasen por el disco
+ * y se reinicie entre medias (si root pudiera poner el suyo, sabría el nonce y
+ * la prueba de que K_B está en el TPM de B no valdría nada).
+ */
+struct reto_firmado {
+	struct sl_reto r;
+	u8 ek_xy[64];
+	u8 nombre_k[34];
+	u8 mac[32];
+} __packed;
+
+static void mac_reto(const struct reto_firmado *rf, u8 mac[32])
+{
+	u8 b[11 + sizeof(*rf) - 32];
+
+	memcpy(b, "signet-reto", 11);
+	memcpy(b + 11, rf, sizeof(*rf) - 32);
+	sl_hmac_sha256(secreto, SL_TAM_SECRETO, b, sizeof(b), mac);
+}
+
+static int blob_a_usuario_bytes(struct signet_blob *b, const void *d, size_t n)
+{
+	if (b->cap < n)
+		return -ENOSPC;
+	if (copy_to_user(u64_to_user_ptr(b->ptr), d, n))
+		return -EFAULT;
+	b->len = (u32)n;
+	return 0;
+}
+
+static void *leer_de_usuario(const struct signet_blob *b, size_t max)
+{
+	void *d;
+
+	if (!b->len || b->len > max)
+		return ERR_PTR(-EINVAL);
+	d = kvmalloc(b->len, GFP_KERNEL);
+	if (!d)
+		return ERR_PTR(-ENOMEM);
+	if (copy_from_user(d, u64_to_user_ptr(b->ptr), b->len)) {
+		kvfree(d);
+		return ERR_PTR(-EFAULT);
+	}
+	return d;
+}
+
+static long op_identidad(struct signet_fd *f, void __user *arg)
+{
+	struct signet_blob b;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	size_t n;
+	long rc;
+
+	if (copy_from_user(&b, arg, sizeof(b)))
+		return -EFAULT;
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		motivo(f, "no hay TPM");
+		return PTR_ERR(t);
+	}
+	rc = sl_exportar_ek(t, t->certs, sizeof(t->certs), &n);
+	if (!rc)
+		rc = blob_a_usuario_bytes(&b, t->certs, n);
+	tpm_cerrar(t, chip);
+	if (!rc && copy_to_user(arg, &b, sizeof(b)))
+		rc = -EFAULT;
+	motivo(f, rc ? "no se ha podido leer el certificado de la EK" :
+	       "certificado de la EK y su cadena (%u bytes)", b.len);
+	return rc;
+}
+
+static long op_reto(struct signet_fd *f, void __user *arg)
+{
+	struct signet_reto a;
+	struct reto_firmado *rf = NULL;
+	struct sl_der der[SL_MAX_CADENA * 2 + 1];
+	struct sl_blob *kb = NULL;
+	u8 *ident = NULL;
+	int k, i;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	ident = leer_de_usuario(&a.identidad_b, SL_TAM_CERTS);
+	if (IS_ERR(ident))
+		return PTR_ERR(ident);
+	kb = kzalloc(sizeof(*kb), GFP_KERNEL);
+	rf = kzalloc(sizeof(*rf), GFP_KERNEL);
+	rc = !kb || !rf ? -ENOMEM : blob_de_usuario(&a.k_pub_b, kb);
+	if (rc)
+		goto libre;
+	/* La EK de B, con su cadena (y los intermedios de disco de esta llave). */
+	k = sl_partir_der(ident, a.identidad_b.len, der, SL_MAX_CADENA + 1);
+	for (i = 0; i < nintermedios && k < ARRAY_SIZE(der); i++)
+		der[k++] = intermedios_der[i];
+	if (k < 1 || sl_verificar_ek(&der[0], der + 1, k - 1, rf->ek_xy)) {
+		motivo(f, "la EK de B no es de un fabricante de TPM de confianza");
+		rc = -EKEYREJECTED;
+		goto libre;
+	}
+	if (sl_nombre_de_publica(kb, rf->nombre_k) || sl_reto(rf->ek_xy, kb, &rf->r)) {
+		motivo(f, "no se ha podido poner el reto");
+		rc = -EINVAL;
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		mutex_unlock(&global);
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto libre;
+	}
+	mac_reto(rf, rf->mac);
+	mutex_unlock(&global);
+	rc = blob_a_usuario_bytes(&a.reto, rf, sizeof(*rf));
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "EK de B comprobada; reto puesto");
+libre:
+	kfree_sensitive(rf);
+	kfree(kb);
+	if (!IS_ERR_OR_NULL(ident))
+		kvfree(ident);
+	return rc;
+}
+
+static long op_atestar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_atestar a;
+	struct reto_firmado *rf = NULL;
+	struct sl_atestacion *at = NULL;
+	struct sl_blob *b;	/* k_pub, k_priv, d_pub, d_priv, crea[4] */
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	u8 datos[32];
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	BUILD_BUG_ON(sizeof(struct reto_firmado) != SIGNET_TAM_RETO);
+	BUILD_BUG_ON(sizeof(struct sl_atestacion) != SIGNET_TAM_ATESTACION);
+	b = kcalloc(8, sizeof(*b), GFP_KERNEL);
+	rf = kzalloc(sizeof(*rf), GFP_KERNEL);
+	at = kzalloc(sizeof(*at), GFP_KERNEL);
+	rc = !b || !rf || !at ? -ENOMEM :
+	     a.reto.len != sizeof(*rf) ? -EINVAL :
+	     copy_from_user(rf, u64_to_user_ptr(a.reto.ptr), sizeof(*rf)) ? -EFAULT :
+	     blob_de_usuario(&a.k_pub, &b[0]) ?: blob_de_usuario(&a.k_priv, &b[1]) ?:
+	     blob_de_usuario(&a.d_pub, &b[2]) ?: blob_de_usuario(&a.d_priv, &b[3]) ?:
+	     blob_de_usuario(&a.d_crea, &b[4]) ?: blob_de_usuario(&a.d_ticket, &b[5]) ?:
+	     blob_de_usuario(&a.k_crea, &b[6]) ?: blob_de_usuario(&a.k_ticket, &b[7]);
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	/* El nivel es el de verdad de este módulo, no el que diga nadie. */
+	sl_datos_atestacion(rf->r.nonce, nivel_efectivo(), &b[2], datos);
+	rc = sl_atestar(t, secreto, &b[0], &b[1], &b[2], &b[3], &b[4], &rf->r, datos, at);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "atestar: %s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EIO;
+		goto fin;
+	}
+	rc = blob_a_usuario_bytes(&a.atestacion, at, sizeof(*at));
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "atestación de este dispositivo (nivel %s)",
+		       nivel_efectivo() == SIGNET_NIVEL_N2 ? "N2" : "N3");
+fin:
+	mutex_unlock(&global);
+libre:
+	kfree(at);
+	kfree(rf);
+	kfree(b);
+	return rc;
+}
+
+static long op_copiar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_copiar a;
+	struct reto_firmado *rf = NULL;
+	struct sl_atestacion *at = NULL;
+	struct sl_blob *b = NULL;	/* k_pub_b, d_pub_b, d_crea_b, k_crea_b, d_pub, d_priv */
+	u8 (*validos)[32] = NULL;
+	u8 *apr = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
+	u8 clave[64], mac[32], nombre[34], datos[32];
+	struct { u8 lic[512]; u8 copia[SIGNET_TAM_COPIA]; } *buf = NULL;
+	u8 *lic, *copia;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fase;
+	size_t nclave = 0;
+	int nvalidos;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	if (a.reto.len != sizeof(*rf) || a.atestacion.len != sizeof(*at) ||
+	    a.licencia.len > 512 || a.reglas.len != SIGNET_TAM_REGLAS ||
+	    a.copia.cap < SIGNET_TAM_COPIA) {
+		motivo(f, "petición mal formada");
+		return -EINVAL;
+	}
+	b = kcalloc(6, sizeof(*b), GFP_KERNEL);
+	rf = kzalloc(sizeof(*rf), GFP_KERNEL);
+	at = kzalloc(sizeof(*at), GFP_KERNEL);
+	validos = kcalloc(32, 32, GFP_KERNEL);
+	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+	lic = buf ? buf->lic : NULL;
+	copia = buf ? buf->copia : NULL;
+	apr = leer_de_usuario(&a.aprobaciones, 32 * SL_TAM_APROBACION);
+	rc = !b || !rf || !at || !validos || !buf ? -ENOMEM : IS_ERR(apr) ? PTR_ERR(apr) :
+	     copy_from_user(rf, u64_to_user_ptr(a.reto.ptr), sizeof(*rf)) ||
+	     copy_from_user(at, u64_to_user_ptr(a.atestacion.ptr), sizeof(*at)) ||
+	     copy_from_user(lic, u64_to_user_ptr(a.licencia.ptr), a.licencia.len) ||
+	     copy_from_user(reglas, u64_to_user_ptr(a.reglas.ptr), SIGNET_TAM_REGLAS) ? -EFAULT :
+	     blob_de_usuario(&a.k_pub_b, &b[0]) ?: blob_de_usuario(&a.d_pub_b, &b[1]) ?:
+	     blob_de_usuario(&a.d_crea_b, &b[2]) ?: blob_de_usuario(&a.k_crea_b, &b[3]) ?:
+	     blob_de_usuario(&a.d_pub, &b[4]) ?: blob_de_usuario(&a.d_priv, &b[5]);
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	/* 1. El reto es de esta llave y para esta K_B. */
+	mac_reto(rf, mac);
+	if (crypto_memneq(mac, rf->mac, 32) || sl_nombre_de_publica(&b[0], nombre) ||
+	    crypto_memneq(nombre, rf->nombre_k, 34)) {
+		motivo(f, "ese reto no lo ha puesto esta llave, o no es para esa K");
+		rc = -EKEYREJECTED;
+		goto fin;
+	}
+	/* 2. El lanzamiento no exige más de lo que es B. */
+	if (reglas[5] > a.nivel_b) {
+		motivo(f, "el lanzamiento exige un nivel mayor que el de B");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	/* 3. La atestación, contra los estados que aprobó la autoridad. */
+	signet_pcrs_fase(&fase);
+	nvalidos = sl_estados_aprobados(t, &signet_autoridad, apr, a.aprobaciones.len,
+					validos, 32);
+	sl_datos_atestacion(rf->r.nonce, a.nivel_b, &b[1], datos);
+	rc = sl_comprobar_atestacion(t, &rf->r, &b[0], &b[1], &b[2], &b[3], &fase,
+				     (const u8 (*)[32])validos, nvalidos, datos, at);
+	if (rc) {
+		tpm_cerrar(t, chip);
+		motivo(f, "%s", explicar_tpm(rc));
+		rc = -EKEYREJECTED;
+		goto fin;
+	}
+	/* 4. La copia: la clave de la canción no sale del kernel ni de los TPM. */
+	sl_etiqueta_reglas(reglas, SIGNET_TAM_REGLAS, et);
+	rc = sl_desenvolver(t, secreto, &b[4], &b[5], lic, a.licencia.len, et, sizeof(et),
+			    clave, sizeof(clave), &nclave);
+	if (!rc)
+		rc = sl_reenvolver(t, clave, nclave, &b[1], et, sizeof(et), copia);
+	memzero_explicit(clave, sizeof(clave));
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "copiar la licencia: %s (0x%lx)", explicar_tpm(rc), rc);
+		rc = -EIO;
+		goto fin;
+	}
+	rc = blob_a_usuario_bytes(&a.copia, copia, SIGNET_TAM_COPIA);
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "B es un dispositivo Signet (nivel %s): licencia copiada para B",
+		       a.nivel_b == SIGNET_NIVEL_N2 ? "N2" : a.nivel_b == SIGNET_NIVEL_N1 ? "N1" : "N3");
+fin:
+	mutex_unlock(&global);
+libre:
+	if (!IS_ERR_OR_NULL(apr))
+		kvfree(apr);
+	kfree(validos);
+	kfree_sensitive(buf);
+	kfree(at);
+	kfree(rf);
+	kfree(b);
+	return rc;
 }
 
 static long op_convertir(struct signet_fd *f, void __user *arg)
@@ -1220,6 +1537,18 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case SIGNET_IOC_INTERMEDIOS:
 		rc = op_intermedios(f, p);
+		break;
+	case SIGNET_IOC_IDENTIDAD:
+		rc = op_identidad(f, p);
+		break;
+	case SIGNET_IOC_RETO:
+		rc = op_reto(f, p);
+		break;
+	case SIGNET_IOC_ATESTAR:
+		rc = op_atestar(f, p);
+		break;
+	case SIGNET_IOC_COPIAR:
+		rc = op_copiar(f, p);
 		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);

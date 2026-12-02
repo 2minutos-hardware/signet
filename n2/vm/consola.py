@@ -31,16 +31,16 @@ RECHAZO_SHIM = re.compile(rb"Verification\s+failed|Security\s+Violation")
 ESCALA = float(os.environ.get("SIGNET_ESCALA_TIEMPO", "1"))
 
 
-def _swtpm(estado):
+def _swtpm(estado, nombre_tpm="tpm"):
     # Un TPM nuevo sale «de fábrica»: EK P-256 con su certificado y el
     # intermedio del fabricante de pruebas en NV (n2/fabricar_tpm.sh).
     subprocess.run([os.path.join(os.path.dirname(VM), "fabricar_tpm.sh"),
-                    os.path.join(estado, "tpm")], check=True)
+                    os.path.join(estado, nombre_tpm)], check=True)
     sock = os.path.join(estado, "swtpm.sock")
     if os.path.exists(sock):
         os.unlink(sock)
     p = subprocess.Popen(["swtpm", "socket", "--tpm2", "--tpmstate",
-                          f"dir={os.path.join(estado, 'tpm')}",
+                          f"dir={os.path.join(estado, nombre_tpm)}",
                           "--ctrl", f"type=unixio,path={sock}", "--terminate"])
     for _ in range(50):
         if os.path.exists(sock):
@@ -58,7 +58,7 @@ def _qemu(a, sock):
         origen = (os.path.join(OVMF, "OVMF_VARS_4M.fd") if a.sin_secureboot
                   else os.path.join(estado, "OVMF_VARS.fd"))
         shutil.copy(origen, vars_fd)
-    comp = os.path.join(VM, "compartido")
+    comp = a.compartido
     return [
         "qemu-system-x86_64", "-name", "signet-n2",
         "-machine", "q35,smm=on", "-accel", "kvm", "-cpu", "host",
@@ -133,9 +133,15 @@ def main():
     p.add_argument("--vars", help="archivo de variables de firmware en estado/")
     p.add_argument("--clave-mok", help="contraseña para MokManager si aparece")
     p.add_argument("--tiempo", type=int, default=300)
-    p.add_argument("--registro", default=os.path.join(VM, "compartido", "consola.log"))
+    p.add_argument("--tpm", default="tpm",
+                   help="estado de swtpm en estado/ (otro dispositivo: otro TPM)")
+    p.add_argument("--compartido", default=os.path.join(VM, "compartido"),
+                   help="carpeta compartida (otro dispositivo: otra carpeta)")
+    p.add_argument("--registro")
     a = p.parse_args()
     a.tiempo = int(a.tiempo * ESCALA)
+    if not a.registro:
+        a.registro = os.path.join(a.compartido, "consola.log")
     if not a.vars:
         a.vars = "OVMF_VARS_sin_secureboot.fd" if a.sin_secureboot else "OVMF_VARS.fd"
 
@@ -182,7 +188,7 @@ def main():
 def arrancar(a):
     """Un arranque completo. Devuelve False si QEMU no llega a decir nada."""
     estado = os.path.join(VM, "estado")
-    tpm, sock = _swtpm(estado)
+    tpm, sock = _swtpm(estado, a.tpm)
     qemu = subprocess.Popen(_qemu(a, sock), stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     mok = MokManager(a.clave_mok)
@@ -245,7 +251,7 @@ def arrancar(a):
         return False
     if sin_medidas:
         return "sin_medidas"
-    reparar_wav(os.path.join(VM, "compartido", "altavoces.wav"))
+    reparar_wav(os.path.join(a.compartido, "altavoces.wav"))
     if a.clave_mok is not None and mok.paso < len(mok.pasos):
         print(f"\n[consola] MokManager se quedó en el paso {mok.paso + 1}", flush=True)
         sys.exit(4)

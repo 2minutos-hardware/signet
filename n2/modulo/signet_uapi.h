@@ -36,6 +36,8 @@ struct signet_estado {
 /* Salida: los blobs de D, K y O (cifrados por el TPM). */
 struct signet_aprovisionar {
 	struct signet_blob d_pub, d_priv, k_pub, k_priv, o_pub, o_priv;
+	/* Datos de creación y tickets de D y K, para atestar (emparejamiento). */
+	struct signet_blob d_crea, d_ticket, k_crea, k_ticket;
 };
 
 /* Desprecinta S con una aprobación local ("SGL1", 300 bytes). */
@@ -113,6 +115,47 @@ struct signet_aprobar_uki {
  * falta fiarse de ellos: se comprueban con la cadena hasta una raíz compilada.
  */
 #define SIGNET_IOC_INTERMEDIOS	_IOW('S', 12, struct signet_blob)
+
+/*
+ * Emparejamiento (SPEC 13.2 y 13.3). La llave L le pone un reto al
+ * dispositivo B; B lo resuelve; L comprueba la atestación y le hace a B una
+ * copia de cada licencia, sin que la clave de la canción salga del kernel.
+ */
+#define SIGNET_TAM_RETO		302	/* reto, EK de B, nombre de K_B y su MAC */
+#define SIGNET_TAM_ATESTACION	1060
+#define SIGNET_TAM_COPIA	256
+
+/* EK de este TPM: su certificado y su cadena (DER seguidos). */
+#define SIGNET_IOC_IDENTIDAD	_IOWR('S', 13, struct signet_blob)
+
+/* L (con S): comprueba la EK de B y le pone un reto, firmado con S. */
+struct signet_reto {
+	struct signet_blob identidad_b, k_pub_b;
+	struct signet_blob reto;	/* salida */
+};
+#define SIGNET_IOC_RETO		_IOWR('S', 14, struct signet_reto)
+
+/* B (con S): resuelve el reto y atestigua sus claves, con su nivel real. */
+struct signet_atestar {
+	struct signet_blob reto, k_pub, k_priv, d_pub, d_priv;
+	struct signet_blob d_crea, d_ticket, k_crea, k_ticket;
+	struct signet_blob atestacion;	/* salida */
+};
+#define SIGNET_IOC_ATESTAR	_IOWR('S', 15, struct signet_atestar)
+
+/*
+ * L (con S): comprueba la atestación de B (contra un reto suyo y los estados de
+ * arranque de las aprobaciones de la autoridad) y copia una licencia para B.
+ */
+struct signet_copiar {
+	struct signet_blob reto, k_pub_b, d_pub_b, d_crea_b, k_crea_b, atestacion;
+	struct signet_blob aprobaciones;	/* SGA1 seguidas */
+	struct signet_blob d_pub, d_priv, licencia, reglas;
+	__u32 nivel_b;
+	__u32 relleno;
+	struct signet_blob copia;	/* salida, 256 bytes */
+};
+#define SIGNET_IOC_COPIAR	_IOWR('S', 16, struct signet_copiar)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

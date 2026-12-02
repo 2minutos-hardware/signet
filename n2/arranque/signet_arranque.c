@@ -20,6 +20,13 @@
  *       con el sistema ya arrancado, tras una actualización de dbx: el módulo
  *       sella S para el PCR 7 que habrá y lo deja en DIR/o_previsto.*. Al
  *       cargar se prueba O y, si no vale, O previsto, que pasa a ser O.
+ *   signet-arranque identidad DIR
+ *   signet-arranque reto DIR_B SALIDA
+ *   signet-arranque atestar DIR RETO SALIDA
+ *   signet-arranque copiar DIR_L DIR_B RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS SALIDA
+ *       emparejamiento (SPEC 13): B da su identidad (su EK); la llave L le pone
+ *       un reto; B lo resuelve; L comprueba la atestación y le copia una
+ *       licencia (para B, sin que la clave de la canción salga del kernel).
  *   signet-arranque aprobar-uki DIR UKI.efi
  *       con el sistema ya arrancado: el módulo aprueba él mismo una UKI firmada
  *       por la fundación (sin la autoridad) y deja la aprobación local en
@@ -192,7 +199,10 @@ static void escribir(const char *dir, const char *nombre, const void *b, size_t 
 	char ruta[1024];
 	FILE *f;
 
-	snprintf(ruta, sizeof(ruta), "%s/%s", dir, nombre);
+	if (nombre[0] == '/')		/* ruta absoluta */
+		snprintf(ruta, sizeof(ruta), "%s", nombre);
+	else
+		snprintf(ruta, sizeof(ruta), "%s/%s", dir, nombre);
 	f = fopen(ruta, "wb");
 	if (!f || fwrite(b, 1, n, f) != n) {
 		perror(ruta);
@@ -376,6 +386,141 @@ static int aprobar_uki(const char *dir, const char *ruta)
 	return 0;
 }
 
+/* -- Emparejamiento ------------------------------------------------------------- */
+static uint8_t *leer_o_morir(const char *dir, const char *nombre, size_t *n)
+{
+	uint8_t *b = leer(dir, nombre, n);
+
+	if (!b) {
+		printf("  ✗ falta %s%s%s\n", dir ? dir : "", dir ? "/" : "", nombre ? nombre : "");
+		exit(1);
+	}
+	return b;
+}
+
+/* Lee un archivo y lo da como blob (sin orden de evaluación dudoso). */
+static struct signet_blob blob_de(const char *dir, const char *nombre)
+{
+	size_t n;
+	uint8_t *b = leer_o_morir(dir, nombre, &n);
+
+	return blob(b, n);
+}
+
+static int identidad(const char *dir)
+{
+	static uint8_t b[8192];
+	struct signet_blob s = { (uintptr_t)b, 0, sizeof(b) };
+
+	if (ioctl(fd, SIGNET_IOC_IDENTIDAD, &s)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(dir, "identidad.der", b, s.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
+static int reto(const char *dir_b, const char *salida)
+{
+	static uint8_t r[SIGNET_TAM_RETO];
+	size_t ni, nk;
+	uint8_t *ident = leer_o_morir(dir_b, "identidad.der", &ni);
+	uint8_t *kpub = leer_o_morir(dir_b, "k.pub", &nk);
+	struct signet_reto a = { blob(ident, ni), blob(kpub, nk),
+				 { (uintptr_t)r, 0, sizeof(r) } };
+
+	if (ioctl(fd, SIGNET_IOC_RETO, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(".", salida, r, a.reto.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
+static int atestar(const char *dir, const char *ruta_reto, const char *salida)
+{
+	static const char *const n[] = { "k.pub", "k.priv", "d.pub", "d.priv",
+					  "d.crea", "d.ticket", "k.crea", "k.ticket" };
+	static uint8_t at[SIGNET_TAM_ATESTACION];
+	struct signet_atestar a;
+	size_t m;
+	int i;
+
+	a.reto = blob_de(ruta_reto, NULL);
+	for (i = 0; i < 8; i++) {
+		uint8_t *x = leer_o_morir(dir, n[i], &m);
+
+		(&a.k_pub)[i] = blob(x, m);
+	}
+	a.atestacion = (struct signet_blob){ (uintptr_t)at, 0, sizeof(at) };
+	if (ioctl(fd, SIGNET_IOC_ATESTAR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(".", salida, at, a.atestacion.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
+/* Las aprobaciones de la autoridad (*.apr) de un directorio, seguidas. */
+static uint8_t *leer_aprobaciones(const char *dir, size_t *n)
+{
+	static uint8_t b[32 * 296];
+	struct dirent *de;
+	DIR *d = opendir(dir);
+	size_t m;
+	uint8_t *x;
+
+	*n = 0;
+	while (d && (de = readdir(d))) {
+		if (!strstr(de->d_name, ".apr") || !(x = leer(dir, de->d_name, &m)))
+			continue;
+		if (*n + m <= sizeof(b)) {
+			memcpy(b + *n, x, m);
+			*n += m;
+		}
+		free(x);
+	}
+	if (d)
+		closedir(d);
+	return b;
+}
+
+static int copiar(char **v)
+{
+	/* v: DIR_L DIR_B RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS SALIDA */
+	static uint8_t copia[SIGNET_TAM_COPIA];
+	struct signet_copiar a = { 0 };
+	size_t m;
+
+	a.reto = blob_de(v[2], NULL);
+	a.k_pub_b = blob_de(v[1], "k.pub");
+	a.d_pub_b = blob_de(v[1], "d.pub");
+	a.d_crea_b = blob_de(v[1], "d.crea");
+	a.k_crea_b = blob_de(v[1], "k.crea");
+	a.atestacion = blob_de(v[3], NULL);
+	a.nivel_b = (uint32_t)atoi(v[4]);
+	{
+		uint8_t *apr = leer_aprobaciones(v[5], &m);
+
+		a.aprobaciones = blob(apr, m);
+	}
+	a.d_pub = blob_de(v[0], "d.pub");
+	a.d_priv = blob_de(v[0], "d.priv");
+	a.licencia = blob_de(v[6], NULL);
+	a.reglas = blob_de(v[7], NULL);
+	a.copia = (struct signet_blob){ (uintptr_t)copia, 0, sizeof(copia) };
+	if (ioctl(fd, SIGNET_IOC_COPIAR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(".", v[8], copia, a.copia.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
 static int resellar(const char *dir)
 {
 	static uint8_t np[1024], npriv[1024];
@@ -420,11 +565,11 @@ static void revocar(const char *ruta)
 
 static int aprovisionar(const char *dir)
 {
-	static uint8_t b[6][1024];
+	static uint8_t b[10][1024];
 	struct signet_aprovisionar a;
 	int i;
 
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 10; i++)
 		(&a.d_pub)[i] = (struct signet_blob){ (uintptr_t)b[i], 0, 1024 };
 	if (ioctl(fd, SIGNET_IOC_APROVISIONAR, &a)) {
 		printf("  ✗ aprovisionar: %s\n", motivo());
@@ -436,6 +581,10 @@ static int aprovisionar(const char *dir)
 	escribir(dir, "k.priv", b[3], a.k_priv.len);
 	escribir(dir, "o.pub", b[4], a.o_pub.len);
 	escribir(dir, "o.priv", b[5], a.o_priv.len);
+	escribir(dir, "d.crea", b[6], a.d_crea.len);
+	escribir(dir, "d.ticket", b[7], a.d_ticket.len);
+	escribir(dir, "k.crea", b[8], a.k_crea.len);
+	escribir(dir, "k.ticket", b[9], a.k_ticket.len);
 	printf("  ✓ %s (blobs en %s)\n", motivo(), dir);
 	return 0;
 }
@@ -461,6 +610,14 @@ int main(int argc, char **argv)
 		return resellar(argv[2]);
 	if (!strcmp(argv[1], "aprobar-uki") && argc == 4)
 		return aprobar_uki(argv[2], argv[3]);
+	if (!strcmp(argv[1], "identidad") && argc == 3)
+		return identidad(argv[2]);
+	if (!strcmp(argv[1], "reto") && argc == 4)
+		return reto(argv[2], argv[3]);
+	if (!strcmp(argv[1], "atestar") && argc == 5)
+		return atestar(argv[2], argv[3], argv[4]);
+	if (!strcmp(argv[1], "copiar") && argc == 11)
+		return copiar(argv + 2);
 
 	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());
