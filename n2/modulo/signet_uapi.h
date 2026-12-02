@@ -123,7 +123,8 @@ struct signet_aprobar_uki {
  */
 #define SIGNET_TAM_RETO		302	/* reto, EK de B, nombre de K_B y su MAC */
 #define SIGNET_TAM_ATESTACION	1060
-#define SIGNET_TAM_COPIA	256
+#define SIGNET_TAM_COPIA	280	/* licencia (256), serie (8), compra (16) */
+#define SIGNET_TAM_RECIBO	292
 
 /* EK de este TPM: su certificado y su cadena (DER seguidos). */
 #define SIGNET_IOC_IDENTIDAD	_IOWR('S', 13, struct signet_blob)
@@ -153,9 +154,25 @@ struct signet_copiar {
 	struct signet_blob d_pub, d_priv, licencia, reglas;
 	__u32 nivel_b;
 	__u32 relleno;
-	struct signet_blob copia;	/* salida, 256 bytes */
+	struct signet_blob copia;	/* salida: SIGNET_TAM_COPIA bytes */
 };
 #define SIGNET_IOC_COPIAR	_IOWR('S', 16, struct signet_copiar)
+
+/* B (con S): libera su copia (ya no la abre) y firma el recibo con K. */
+struct signet_liberar {
+	struct signet_blob k_pub, k_priv, d_pub, copia;
+	struct signet_blob recibo;	/* salida */
+};
+#define SIGNET_IOC_LIBERAR	_IOWR('S', 17, struct signet_liberar)
+
+/* La llave (con S): desempareja a B con los recibos de sus copias o, si se
+ * perdió, sin ellos (como mucho 4 veces en total). */
+struct signet_desemparejar {
+	struct signet_blob d_pub_b, k_pub_b, recibos;
+	__u32 sin_recibo;
+	__u32 relleno;
+};
+#define SIGNET_IOC_DESEMPAREJAR	_IOW('S', 18, struct signet_desemparejar)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

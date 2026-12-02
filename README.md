@@ -124,7 +124,8 @@ Shown in the demos:
   personal key checks that another device is a genuine Signet device before
   copying it a purchase, and the copy is made without the song key leaving
   the kernel and the TPMs. The paired device then plays it with its own
-  watermark. A device whose keys were created outside an approved boot (for
+  watermark. When it gives the copy back, it can no longer open it, even
+  from a backup of the file, and the key unpairs it with the signed receipt. A device whose keys were created outside an approved boot (for
   example by root, with a password it knows) is refused. The rest of the
   ownership design (lending, resale, recovery) is in
   [SPEC.md](SPEC.md#13-ownership-personal-key-pairing-and-transfer-draft).

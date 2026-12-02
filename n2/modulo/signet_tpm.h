@@ -311,6 +311,105 @@ int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,
 /* EK del TPM: su certificado y los intermedios de NV, DER seguidos. */
 int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 
+/*
+ * Estado de propiedad del dispositivo (SPEC 13.1 y 13.4), en un índice NV que
+ * solo se lee y se escribe con S y que lleva un HMAC con S: root no puede
+ * leerlo (para guardarlo y restaurarlo luego), ni falsificarlo, ni volver
+ * atrás. Si lo borra y crea otro, el HMAC no cuadra.
+ */
+#define SL_NV_ESTADO		0x0181A111
+#define SL_MAX_EMPAREJADOS	8
+#define SL_MAX_COPIAS		32
+#define SL_MAX_LIBERADAS	32
+#define SL_MAX_ANULACIONES	4	/* desemparejar sin recibo (dispositivo perdido) */
+#define SL_E_ESTADO		(-0x5310)	/* el estado no está o no es auténtico */
+#define SL_E_LLENO		(-0x5311)	/* tabla llena */
+#define SL_E_LIBERADA		(-0x5312)	/* esa copia o compra ya se liberó aquí */
+#define SL_E_RECIBO		(-0x5313)	/* recibo que no vale */
+#define SL_E_COPIAS		(-0x5314)	/* aún tiene copias sin devolver */
+
+struct sl_emparejado {
+	u8 id[8];		/* ID del dispositivo (primeros 8 bytes) */
+	u8 nombre_k[34];	/* su K, para comprobar sus recibos */
+	u8 nivel;
+	u8 reservado;
+};
+struct sl_copia {
+	u8 compra[16];		/* SHA-256 de la licencia original, 16 bytes */
+	u8 serie[8];		/* número de serie de la copia */
+	u8 dispositivo[8];	/* para quién */
+};
+struct sl_estado {
+	u8 magia[4];		/* "SGE1" */
+	u8 nemparejados, ncopias, nliberadas, nanulaciones;
+	u8 contador[8];		/* transferencias, big-endian */
+	struct sl_emparejado emparejados[SL_MAX_EMPAREJADOS];
+	struct sl_copia copias[SL_MAX_COPIAS];	/* las que ha dado esta llave */
+	u8 liberadas[SL_MAX_LIBERADAS][8];	/* las que ya no abre este dispositivo */
+	u8 mac[32];
+};
+
+int sl_estado_leer(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		   struct sl_estado *e);
+int sl_estado_escribir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		       struct sl_estado *e);
+/* Operaciones sobre el estado en memoria (luego hay que escribirlo). */
+int sl_estado_emparejar(struct sl_estado *e, const u8 id[8], const u8 nombre_k[34],
+			u8 nivel);
+struct sl_emparejado *sl_estado_buscar(struct sl_estado *e, const u8 id[8]);
+int sl_estado_anotar_copia(struct sl_estado *e, const u8 compra[16], const u8 serie[8],
+			   const u8 id[8]);
+int sl_estado_quitar_copia(struct sl_estado *e, const u8 serie[8], const u8 id[8]);
+int sl_estado_copias_de(const struct sl_estado *e, const u8 id[8]);
+int sl_estado_desemparejar(struct sl_estado *e, const u8 id[8], int sin_recibo);
+int sl_estado_liberada(const struct sl_estado *e, const u8 serie[8]);
+int sl_estado_liberar(struct sl_estado *e, const u8 serie[8]);
+
+/* ID de la compra (de su licencia original) e ID del dispositivo en binario. */
+void sl_id_compra(const u8 *licencia, size_t n, u8 compra[16]);
+int sl_id_binario(const struct sl_blob *d_pub, u8 id[8]);
+/* Etiqueta OAEP de una copia: la de las reglas y su número de serie. */
+void sl_etiqueta_copia(const u8 *reglas, size_t n, const u8 serie[8],
+		       u8 etiqueta[33]);
+
+/* Recibo de liberación: "SGB1" || compra || serie || ID || firma de K. */
+#define SL_TAM_RECIBO	(4 + 16 + 8 + 8 + 256)
+int sl_firmar_recibo(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+		     const u8 compra[16], const u8 serie[8], const u8 id[8],
+		     u8 recibo[SL_TAM_RECIBO]);
+int sl_verificar_recibo(struct sl_tpm *t, const struct sl_blob *k_pub,
+			const u8 nombre_k[34], const u8 recibo[SL_TAM_RECIBO]);
+
+/*
+ * Operaciones de propiedad, con S, que leen y escriben el estado:
+ *
+ * Una copia es licencia (256) || serie (8) || compra (16): la licencia envuelta
+ * para la D de otro dispositivo con la etiqueta de las reglas y la serie.
+ */
+#define SL_TAM_COPIA	(256 + 8 + 16)
+/* La llave: (ya comprobado el dispositivo) lo anota y le copia la licencia. */
+int sl_copiar_para(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		   const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		   const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		   const struct sl_blob *d_pub_b, const u8 nombre_k_b[34], u8 nivel_b,
+		   u8 copia[SL_TAM_COPIA]);
+/* Abre una licencia (original, 256 bytes, o copia) si no se liberó aquí. */
+int sl_abrir_licencia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		      const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		      const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		      u8 *clave, size_t cap, size_t *nclave);
+/* El dispositivo: libera su copia (ya no la abre) y firma el recibo con K. */
+int sl_liberar_copia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+		     const struct sl_blob *d_pub, const u8 copia[SL_TAM_COPIA],
+		     u8 recibo[SL_TAM_RECIBO]);
+/* La llave: desempareja un dispositivo con los recibos de sus copias o, si se
+ * perdió, sin ellos (un número limitado de veces). */
+int sl_desemparejar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		    const struct sl_blob *d_pub_b, const struct sl_blob *k_pub_b,
+		    const u8 *recibos, size_t nrecibos, int sin_recibo);
+
 /* Etiqueta OAEP de las reglas: hex(SHA-256(reglas)[:16]) + '\0' (33 bytes). */
 #define SL_TAM_ETIQUETA 33
 void sl_etiqueta_reglas(const u8 *reglas, size_t n, u8 etiqueta[SL_TAM_ETIQUETA]);

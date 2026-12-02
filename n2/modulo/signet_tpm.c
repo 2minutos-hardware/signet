@@ -18,6 +18,7 @@
 #define CC_NV_INCREMENT		0x00000134
 #define CC_POLICY_NV		0x00000149
 #define CC_NV_READ		0x0000014E
+#define CC_NV_WRITE		0x00000137
 #define CC_CREATE		0x00000153
 #define CC_LOAD			0x00000157
 #define CC_RSA_DECRYPT		0x00000159
@@ -89,6 +90,8 @@
 #define NV_NO_DA		(1u << 25)
 #define NV_WRITTEN		(1u << 29)
 #define NV_ATRIBUTOS		(NV_COUNTER | NV_AUTHWRITE | NV_OWNERREAD | NV_NO_DA)
+#define NV_AUTHREAD		(1u << 18)
+#define NV_ATR_ESTADO		(NV_AUTHWRITE | NV_AUTHREAD | NV_NO_DA)
 #define EO_UNSIGNED_LE		0x0009
 #define TAM_TICKET		(2 + 4 + 2 + 64)
 
@@ -951,6 +954,16 @@ const char *sl_explicar(int rc)
 		return "atestación rechazada: sus claves no se crearon en un arranque aprobado";
 	case SL_E_ATEST_FIRMA:
 		return "atestación rechazada: la firma no es de su clave K";
+	case SL_E_ESTADO:
+		return "el estado de propiedad del dispositivo no está o no es auténtico (¿borrado?)";
+	case SL_E_LLENO:
+		return "la tabla está llena";
+	case SL_E_LIBERADA:
+		return "esa copia (o compra) ya se liberó en este dispositivo: no se abre más";
+	case SL_E_RECIBO:
+		return "el recibo no vale (no es de ese dispositivo o no es de esa copia)";
+	case SL_E_COPIAS:
+		return "ese dispositivo aún tiene copias: hacen falta sus recibos";
 	}
 	return NULL;
 }
@@ -1479,6 +1492,373 @@ static void a_be64(u8 *b, u64 v)
 	p32(b + 4, (u32)v);
 }
 
+/* -- Estado de propiedad en NV (SPEC 13) ------------------------------------- */
+static int rsa_de_publica(const struct sl_blob *pub, u32 *atributos, u16 *npolitica,
+			  u8 modulo[256]);
+static int cargar_rsa(struct sl_tpm *t, const u8 modulo[256], u32 atributos,
+		      u16 esquema, u32 *handle, u8 nombre[34]);
+#define BUILD_BUG_ON_SL(c) ((void)sizeof(char[1 - 2 * !!(c)]))
+
+static void nombre_estado(int escrito, u8 nombre[34])
+{
+	u8 b[32];
+	struct esc e = { b, 0, sizeof(b), 0 };
+
+	e32(&e, SL_NV_ESTADO);
+	e16(&e, ALG_SHA256);
+	e32(&e, NV_ATR_ESTADO | (escrito ? NV_WRITTEN : 0));
+	e16(&e, 0);
+	e16(&e, (u16)sizeof(struct sl_estado));
+	nombre_de(b, e.n, nombre);
+}
+
+static int nv_estado_borrar(struct sl_tpm *t)
+{
+	struct orden o = { .cc = CC_NV_UNDEFINE, .nh = 2, .auth = AUTH_PW };
+
+	o.handles[0] = RH_OWNER;
+	o.handles[1] = SL_NV_ESTADO;
+	return ejecutar(t, &o);
+}
+
+static int nv_estado_definir(struct sl_tpm *t, struct sesion *s, const u8 secreto[32])
+{
+	u8 p[64];
+	struct esc e = { p, 0, sizeof(p), 0 };
+	struct orden o = { .cc = CC_NV_DEFINE, .nh = 1, .auth = AUTH_SESION,
+			   .atributos = SA_DESCIFRAR | SA_CONTINUAR };
+	int rc;
+
+	e2b(&e, secreto, SL_TAM_SECRETO);
+	e16(&e, 4 + 2 + 4 + 2 + 2);
+	e32(&e, SL_NV_ESTADO);
+	e16(&e, ALG_SHA256);
+	e32(&e, NV_ATR_ESTADO);
+	e16(&e, 0);
+	e16(&e, (u16)sizeof(struct sl_estado));
+	o.handles[0] = RH_OWNER;
+	o.nombres[0] = nombre_owner;
+	o.nnombres[0] = 4;
+	o.params = p;
+	o.nparams = e.n;
+	o.ses = s;
+	rc = ejecutar(t, &o);
+	sl_borrar(p, sizeof(p));
+	return rc;
+}
+
+/* HMAC con S del estado; monta el mensaje en t->tmp. */
+static void mac_estado(struct sl_tpm *t, const u8 secreto[32], const struct sl_estado *e,
+		       u8 mac[32])
+{
+	static const char pre[] = "signet-estado";
+	const size_t n = sizeof(pre) - 1 + sizeof(struct sl_estado) - 32;
+
+	BUILD_BUG_ON_SL(n > sizeof(t->tmp));
+	memcpy(t->tmp, pre, sizeof(pre) - 1);
+	memcpy(t->tmp + sizeof(pre) - 1, e, sizeof(*e) - 32);
+	sl_hmac_sha256(secreto, SL_TAM_SECRETO, t->tmp, n, mac);
+}
+
+/* Lee o escribe el índice del estado por trozos, autorizado con S. */
+static int nv_estado_es(struct sl_tpm *t, const u8 secreto[32], u8 *datos, int escribir)
+{
+	const size_t tam = sizeof(struct sl_estado);
+	u8 *p = t->tmp, nombre[34];
+	struct sesion s;
+	struct orden o;
+	struct esc e;
+	struct lec l;
+	const u8 *x;
+	size_t hecho;
+	u16 trozo, nx;
+	int rc, escrito = !escribir;
+
+	for (hecho = 0; hecho < tam; hecho += trozo) {
+		trozo = tam - hecho > 512 ? 512 : (u16)(tam - hecho);
+		rc = iniciar_sesion(t, SE_HMAC, 1, &s);
+		if (rc)
+			return rc;
+		/* Antes de la primera escritura el índice no tiene TPMA_NV_WRITTEN
+		 * y su nombre es otro: si falla con uno, se prueba con el otro. */
+		nombre_estado(escrito, nombre);
+		e = (struct esc){ p, 0, 2 + 512 + 2, 0 };
+		if (escribir) {
+			e2b(&e, datos + hecho, trozo);
+			e16(&e, (u16)hecho);
+			o = (struct orden){ .cc = CC_NV_WRITE, .nh = 2, .auth = AUTH_SESION };
+		} else {
+			e16(&e, trozo);
+			e16(&e, (u16)hecho);
+			o = (struct orden){ .cc = CC_NV_READ, .nh = 2, .auth = AUTH_SESION };
+		}
+		o.handles[0] = SL_NV_ESTADO;
+		o.handles[1] = SL_NV_ESTADO;
+		o.nombres[0] = nombre;
+		o.nombres[1] = nombre;
+		o.nnombres[0] = 34;
+		o.nnombres[1] = 34;
+		o.params = p;
+		o.nparams = e.n;
+		o.ses = &s;
+		o.valor = secreto;
+		o.nvalor = SL_TAM_SECRETO;
+		rc = ejecutar(t, &o);
+		if (rc && escribir && !hecho && !escrito) {
+			/* ya estaba escrito: con el otro nombre */
+			sl_vaciar(t, s.handle);
+			escrito = 1;
+			trozo = 0;
+			continue;
+		}
+		if (rc) {
+			sl_vaciar(t, s.handle);
+			return rc;
+		}
+		escrito = 1;
+		if (!escribir) {
+			l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+			x = l2b(&l, &nx);
+			if (l.mal || nx != trozo)
+				return -EPROTO;
+			memcpy(datos + hecho, x, trozo);
+		}
+	}
+	return 0;
+}
+
+int sl_estado_leer(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		   struct sl_estado *e)
+{
+	u8 mac[32];
+
+	if (nv_estado_es(t, secreto, (u8 *)e, 0))
+		return SL_E_ESTADO;
+	mac_estado(t, secreto, e, mac);
+	if (memcmp(e->magia, "SGE1", 4) || distintos(mac, e->mac, 32) ||
+	    e->nemparejados > SL_MAX_EMPAREJADOS || e->ncopias > SL_MAX_COPIAS ||
+	    e->nliberadas > SL_MAX_LIBERADAS)
+		return SL_E_ESTADO;
+	return 0;
+}
+
+int sl_estado_escribir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		       struct sl_estado *e)
+{
+	mac_estado(t, secreto, e, e->mac);
+	return nv_estado_es(t, secreto, (u8 *)e, 1);
+}
+
+struct sl_emparejado *sl_estado_buscar(struct sl_estado *e, const u8 id[8])
+{
+	int i;
+
+	for (i = 0; i < e->nemparejados; i++)
+		if (!memcmp(e->emparejados[i].id, id, 8))
+			return &e->emparejados[i];
+	return NULL;
+}
+
+int sl_estado_emparejar(struct sl_estado *e, const u8 id[8], const u8 nombre_k[34],
+			u8 nivel)
+{
+	struct sl_emparejado *x = sl_estado_buscar(e, id);
+
+	if (!x) {
+		if (e->nemparejados >= SL_MAX_EMPAREJADOS)
+			return SL_E_LLENO;
+		x = &e->emparejados[e->nemparejados++];
+	}
+	memcpy(x->id, id, 8);
+	memcpy(x->nombre_k, nombre_k, 34);
+	x->nivel = nivel;
+	return 0;
+}
+
+int sl_estado_anotar_copia(struct sl_estado *e, const u8 compra[16], const u8 serie[8],
+			   const u8 id[8])
+{
+	struct sl_copia *c;
+
+	if (e->ncopias >= SL_MAX_COPIAS)
+		return SL_E_LLENO;
+	c = &e->copias[e->ncopias++];
+	memcpy(c->compra, compra, 16);
+	memcpy(c->serie, serie, 8);
+	memcpy(c->dispositivo, id, 8);
+	return 0;
+}
+
+int sl_estado_quitar_copia(struct sl_estado *e, const u8 serie[8], const u8 id[8])
+{
+	int i;
+
+	for (i = 0; i < e->ncopias; i++) {
+		if (memcmp(e->copias[i].serie, serie, 8) || memcmp(e->copias[i].dispositivo, id, 8))
+			continue;
+		e->copias[i] = e->copias[--e->ncopias];
+		memset(&e->copias[e->ncopias], 0, sizeof(e->copias[0]));
+		return 0;
+	}
+	return SL_E_RECIBO;
+}
+
+int sl_estado_copias_de(const struct sl_estado *e, const u8 id[8])
+{
+	int i, n = 0;
+
+	for (i = 0; i < e->ncopias; i++)
+		n += !memcmp(e->copias[i].dispositivo, id, 8);
+	return n;
+}
+
+int sl_estado_desemparejar(struct sl_estado *e, const u8 id[8], int sin_recibo)
+{
+	int i;
+
+	for (i = 0; i < e->nemparejados; i++)
+		if (!memcmp(e->emparejados[i].id, id, 8))
+			break;
+	if (i == e->nemparejados)
+		return SL_E_RECIBO;
+	if (sl_estado_copias_de(e, id)) {
+		/* Sin sus recibos solo se puede un número limitado de veces: si no,
+		 * desemparejar y volver a emparejar daría copias sin límite. */
+		if (!sin_recibo || e->nanulaciones >= SL_MAX_ANULACIONES)
+			return SL_E_COPIAS;
+		e->nanulaciones++;
+		for (int j = e->ncopias - 1; j >= 0; j--)
+			if (!memcmp(e->copias[j].dispositivo, id, 8)) {
+				e->copias[j] = e->copias[--e->ncopias];
+				memset(&e->copias[e->ncopias], 0, sizeof(e->copias[0]));
+			}
+	}
+	e->emparejados[i] = e->emparejados[--e->nemparejados];
+	memset(&e->emparejados[e->nemparejados], 0, sizeof(e->emparejados[0]));
+	return 0;
+}
+
+int sl_estado_liberada(const struct sl_estado *e, const u8 serie[8])
+{
+	int i;
+
+	for (i = 0; i < e->nliberadas; i++)
+		if (!memcmp(e->liberadas[i], serie, 8))
+			return 1;
+	return 0;
+}
+
+int sl_estado_liberar(struct sl_estado *e, const u8 serie[8])
+{
+	if (sl_estado_liberada(e, serie))
+		return 0;
+	if (e->nliberadas >= SL_MAX_LIBERADAS)
+		return SL_E_LLENO;
+	memcpy(e->liberadas[e->nliberadas++], serie, 8);
+	return 0;
+}
+
+void sl_id_compra(const u8 *licencia, size_t n, u8 compra[16])
+{
+	u8 h[32];
+
+	sl_sha256(licencia, n, h);
+	memcpy(compra, h, 16);
+}
+
+int sl_id_binario(const struct sl_blob *d_pub, u8 id[8])
+{
+	char hex[17];
+	int i;
+
+	if (sl_id_dispositivo(d_pub, hex))
+		return -EINVAL;
+	for (i = 0; i < 8; i++) {
+		u8 a = (u8)hex[2 * i], b = (u8)hex[2 * i + 1];
+
+		a = a <= '9' ? a - '0' : a - 'a' + 10;
+		b = b <= '9' ? b - '0' : b - 'a' + 10;
+		id[i] = (u8)(a << 4 | b);
+	}
+	return 0;
+}
+
+void sl_etiqueta_copia(const u8 *reglas, size_t n, const u8 serie[8], u8 etiqueta[33])
+{
+	static const char hex[] = "0123456789abcdef";
+	u8 b[64 + 8], h[32];
+	int i;
+
+	if (n > 64)
+		n = 64;
+	memcpy(b, reglas, n);
+	memcpy(b + n, serie, 8);
+	sl_sha256(b, n + 8, h);
+	for (i = 0; i < 16; i++) {
+		etiqueta[2 * i] = (u8)hex[h[i] >> 4];
+		etiqueta[2 * i + 1] = (u8)hex[h[i] & 15];
+	}
+	etiqueta[32] = 0;
+}
+
+static void mensaje_recibo(const u8 compra[16], const u8 serie[8], const u8 id[8],
+			   u8 resumen[32])
+{
+	u8 b[17 + 16 + 8 + 8];
+
+	memcpy(b, "signet-liberacion", 17);
+	memcpy(b + 17, compra, 16);
+	memcpy(b + 33, serie, 8);
+	memcpy(b + 41, id, 8);
+	sl_sha256(b, sizeof(b), resumen);
+}
+
+int sl_firmar_recibo(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+		     const u8 compra[16], const u8 serie[8], const u8 id[8],
+		     u8 recibo[SL_TAM_RECIBO])
+{
+	u8 resumen[32], nombre_k[34];
+	u32 hk = 0;
+	int rc;
+
+	mensaje_recibo(compra, serie, id, resumen);
+	rc = sl_primaria(t);
+	if (rc)
+		return rc;
+	rc = cargar(t, k_pub, k_priv, &hk, nombre_k);
+	sl_soltar(t);
+	if (!rc)
+		rc = firmar_k(t, hk, nombre_k, secreto, resumen, recibo + 36);
+	sl_vaciar(t, hk);
+	if (rc)
+		return rc;
+	memcpy(recibo, "SGB1", 4);
+	memcpy(recibo + 4, compra, 16);
+	memcpy(recibo + 20, serie, 8);
+	memcpy(recibo + 28, id, 8);
+	return 0;
+}
+
+int sl_verificar_recibo(struct sl_tpm *t, const struct sl_blob *k_pub,
+			const u8 nombre_k[34], const u8 recibo[SL_TAM_RECIBO])
+{
+	u8 resumen[32], nombre[34], modulo[256];
+	u32 atr, h = 0;
+	u16 pol;
+	int rc;
+
+	if (memcmp(recibo, "SGB1", 4) || sl_nombre_de_publica(k_pub, nombre) ||
+	    distintos(nombre, nombre_k, 34) || rsa_de_publica(k_pub, &atr, &pol, modulo))
+		return SL_E_RECIBO;
+	mensaje_recibo(recibo + 4, recibo + 20, recibo + 28, resumen);
+	rc = cargar_rsa(t, modulo, OBJ_USERWITHAUTH | OBJ_SIGN, ALG_RSASSA, &h, nombre);
+	if (!rc)
+		rc = verificar(t, h, resumen, recibo + 36, NULL, NULL);
+	sl_vaciar(t, h);
+	return rc ? SL_E_RECIBO : 0;
+}
+
 int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
 		    const struct sl_pcrs *fijos,
 		    u8 secreto[SL_TAM_SECRETO], u64 *base,
@@ -1508,9 +1888,20 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
 	/* Contador nuevo (si había uno de un aprovisionamiento anterior, fuera:
 	 * el TPM lo recrea con un valor >= que cualquier contador anterior). */
 	nv_borrar(t);
+	nv_estado_borrar(t);
 	rc = nv_definir(t, &s, secreto);
 	if (!rc)
 		rc = nv_incrementar(t, &s, secreto, 0);
+	if (!rc)
+		rc = nv_estado_definir(t, &s, secreto);
+	if (!rc) {
+		struct sl_estado *e = (struct sl_estado *)t->certs;
+
+		BUILD_BUG_ON_SL(sizeof(struct sl_estado) > SL_TAM_CERTS);
+		memset(e, 0, sizeof(*e));
+		memcpy(e->magia, "SGE1", 4);
+		rc = sl_estado_escribir(t, secreto, e);
+	}
 	if (!rc)
 		rc = sl_contador(t, base);
 	if (rc)
@@ -2532,4 +2923,153 @@ int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,
 			memcpy(validos[k++], ap.pcr, 32);
 	}
 	return k;
+}
+
+/* -- Operaciones de propiedad (SPEC 13.3 y 13.4) ----------------------------- */
+static struct sl_estado *estado_de(struct sl_tpm *t)
+{
+	/* t->certs ya no hace falta cuando se usa el estado: la EK se comprueba
+	 * al principio (sl_primaria) y luego solo se compara. */
+	return (struct sl_estado *)t->certs;
+}
+
+int sl_copiar_para(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		   const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		   const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		   const struct sl_blob *d_pub_b, const u8 nombre_k_b[34], u8 nivel_b,
+		   u8 copia[SL_TAM_COPIA])
+{
+	struct sl_estado *e = estado_de(t);
+	u8 compra[16], serie[8], id_b[8], et[SL_TAM_ETIQUETA], et_c[33], clave[64];
+	size_t nclave = 0;
+	int rc;
+
+	if (nlicencia != 256 || sl_id_binario(d_pub_b, id_b))
+		return -EINVAL;
+	sl_id_compra(licencia, nlicencia, compra);
+	rc = sl_primaria(t);		/* comprueba la EK antes de usar t->certs */
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	/* Una compra que esta llave ya no tiene (la vendió) no se copia. */
+	if (sl_estado_liberada(e, compra))
+		return SL_E_LIBERADA;
+	rc = sl_aleatorio(serie, 8) ?: sl_estado_emparejar(e, id_b, nombre_k_b, nivel_b) ?:
+	     sl_estado_anotar_copia(e, compra, serie, id_b);
+	if (rc)
+		return rc;
+	sl_etiqueta_reglas(reglas, nreglas, et);
+	sl_etiqueta_copia(reglas, nreglas, serie, et_c);
+	rc = sl_desenvolver(t, secreto, d_pub, d_priv, licencia, nlicencia, et, sizeof(et),
+			    clave, sizeof(clave), &nclave);
+	if (!rc)
+		rc = sl_reenvolver(t, clave, nclave, d_pub_b, et_c, sizeof(et_c), copia);
+	sl_borrar(clave, sizeof(clave));
+	/* Solo se apunta si la copia salió bien. */
+	if (!rc)
+		rc = sl_estado_escribir(t, secreto, e);
+	if (rc)
+		return rc;
+	memcpy(copia + 256, serie, 8);
+	memcpy(copia + 264, compra, 16);
+	return 0;
+}
+
+int sl_abrir_licencia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		      const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		      const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		      u8 *clave, size_t cap, size_t *nclave)
+{
+	struct sl_estado *e = estado_de(t);
+	u8 et[SL_TAM_ETIQUETA], compra[16];
+	int rc;
+
+	if (nlicencia != 256 && nlicencia != SL_TAM_COPIA)
+		return -EINVAL;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	if (nlicencia == SL_TAM_COPIA) {
+		/* Una copia: con su serie en la etiqueta, y si no se liberó aquí. */
+		if (sl_estado_liberada(e, licencia + 256))
+			return SL_E_LIBERADA;
+		sl_etiqueta_copia(reglas, nreglas, licencia + 256, et);
+	} else {
+		sl_id_compra(licencia, nlicencia, compra);
+		if (sl_estado_liberada(e, compra))
+			return SL_E_LIBERADA;
+		sl_etiqueta_reglas(reglas, nreglas, et);
+	}
+	return sl_desenvolver(t, secreto, d_pub, d_priv, licencia, 256, et, sizeof(et),
+			      clave, cap, nclave);
+}
+
+int sl_liberar_copia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_blob *k_pub, const struct sl_blob *k_priv,
+		     const struct sl_blob *d_pub, const u8 copia[SL_TAM_COPIA],
+		     u8 recibo[SL_TAM_RECIBO])
+{
+	struct sl_estado *e = estado_de(t);
+	u8 id[8];
+	int rc;
+
+	if (sl_id_binario(d_pub, id))
+		return -EINVAL;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	/* Primero se anota (ya no se abre más) y después se firma el recibo. */
+	if (!rc)
+		rc = sl_estado_liberar(e, copia + 256);
+	if (!rc)
+		rc = sl_estado_escribir(t, secreto, e);
+	if (!rc)
+		rc = sl_firmar_recibo(t, secreto, k_pub, k_priv, copia + 264, copia + 256, id,
+				      recibo);
+	return rc;
+}
+
+int sl_desemparejar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		    const struct sl_blob *d_pub_b, const struct sl_blob *k_pub_b,
+		    const u8 *recibos, size_t nrecibos, int sin_recibo)
+{
+	struct sl_estado *e = estado_de(t);
+	struct sl_emparejado *x;
+	u8 id[8];
+	size_t p;
+	int rc;
+
+	if (sl_id_binario(d_pub_b, id))
+		return -EINVAL;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	x = sl_estado_buscar(e, id);
+	if (!x)
+		return SL_E_RECIBO;
+	for (p = 0; p + SL_TAM_RECIBO <= nrecibos; p += SL_TAM_RECIBO) {
+		const u8 *r = recibos + p;
+
+		/* Cada recibo: de ese dispositivo, firmado por su K, y de una copia
+		 * que esta llave le dio. */
+		if (memcmp(r + 28, id, 8))
+			return SL_E_RECIBO;
+		rc = sl_verificar_recibo(t, k_pub_b, x->nombre_k, r) ?:
+		     sl_estado_quitar_copia(e, r + 20, id);
+		if (rc)
+			return rc;
+	}
+	rc = sl_estado_desemparejar(e, id, sin_recibo);
+	if (!rc)
+		rc = sl_estado_escribir(t, secreto, e);
+	return rc;
 }

@@ -66,7 +66,9 @@ Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
    la autoridad; una firmada por otra clave o modificada, no;
 10. **empareja un segundo dispositivo** (otra VM con su propio TPM, en
    `compartido_b/`): la llave comprueba que es Signet de verdad y le copia la
-   compra, que suena con la marca del segundo.
+   compra, que suena con la marca del segundo; luego el segundo la devuelve
+   (ya no la abre, ni restaurando el archivo) y la llave lo desempareja con
+   su recibo.
 
 La misma demo corre en GitHub Actions (`.github/workflows/n2-vm.yml`), en un
 contenedor de Ubuntu 26.10 con KVM, en cada cambio de `n2/` y cada lunes.

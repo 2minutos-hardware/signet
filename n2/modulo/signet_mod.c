@@ -161,6 +161,16 @@ static void tpm_cerrar(struct sl_tpm *t, struct tpm_chip *chip)
 	kfree_sensitive(t);
 }
 
+/* "(0x…)" si rc es un código del TPM; nada si es un error con texto propio. */
+static const char *codigo_tpm(long rc, char buf[24])
+{
+	if (rc > 0)
+		snprintf(buf, 24, " (0x%lx)", rc);
+	else
+		buf[0] = 0;
+	return buf;
+}
+
 static const char *explicar_tpm(int rc)
 {
 	if (sl_explicar(rc))
@@ -813,7 +823,7 @@ static long op_copiar(struct signet_fd *f, void __user *arg)
 	u8 (*validos)[32] = NULL;
 	u8 *apr = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
 	u8 clave[64], mac[32], nombre[34], datos[32];
-	struct { u8 lic[512]; u8 copia[SIGNET_TAM_COPIA]; } *buf = NULL;
+	struct { u8 lic[512]; u8 copia[SL_TAM_COPIA]; } *buf = NULL;
 	u8 *lic, *copia;
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
@@ -826,7 +836,7 @@ static long op_copiar(struct signet_fd *f, void __user *arg)
 		return -EFAULT;
 	if (a.reto.len != sizeof(*rf) || a.atestacion.len != sizeof(*at) ||
 	    a.licencia.len > 512 || a.reglas.len != SIGNET_TAM_REGLAS ||
-	    a.copia.cap < SIGNET_TAM_COPIA) {
+	    a.copia.cap < SL_TAM_COPIA) {
 		motivo(f, "petición mal formada");
 		return -EINVAL;
 	}
@@ -889,20 +899,20 @@ static long op_copiar(struct signet_fd *f, void __user *arg)
 		rc = -EKEYREJECTED;
 		goto fin;
 	}
-	/* 4. La copia: la clave de la canción no sale del kernel ni de los TPM. */
-	sl_etiqueta_reglas(reglas, SIGNET_TAM_REGLAS, et);
-	rc = sl_desenvolver(t, secreto, &b[4], &b[5], lic, a.licencia.len, et, sizeof(et),
-			    clave, sizeof(clave), &nclave);
-	if (!rc)
-		rc = sl_reenvolver(t, clave, nclave, &b[1], et, sizeof(et), copia);
-	memzero_explicit(clave, sizeof(clave));
+	/* 4. La copia, anotada en la tabla de la llave con su número de serie: la
+	 *    clave de la canción no sale del kernel ni de los TPM. */
+	rc = sl_copiar_para(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
+			    SIGNET_TAM_REGLAS, &b[1], nombre, (u8)a.nivel_b, copia);
+	(void)et;
+	(void)clave;
+	(void)nclave;
 	tpm_cerrar(t, chip);
 	if (rc) {
 		motivo(f, "copiar la licencia: %s (0x%lx)", explicar_tpm(rc), rc);
 		rc = -EIO;
 		goto fin;
 	}
-	rc = blob_a_usuario_bytes(&a.copia, copia, SIGNET_TAM_COPIA);
+	rc = blob_a_usuario_bytes(&a.copia, copia, SL_TAM_COPIA);
 	if (!rc && copy_to_user(arg, &a, sizeof(a)))
 		rc = -EFAULT;
 	if (!rc)
@@ -917,6 +927,111 @@ libre:
 	kfree_sensitive(buf);
 	kfree(at);
 	kfree(rf);
+	kfree(b);
+	return rc;
+}
+
+static long op_liberar(struct signet_fd *f, void __user *arg)
+{
+	char cod[24];
+	struct signet_liberar a;
+	struct sl_blob *b;	/* k_pub, k_priv, d_pub */
+	u8 copia[SL_TAM_COPIA], recibo[SL_TAM_RECIBO];
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	long rc;
+
+	BUILD_BUG_ON(SL_TAM_COPIA != SIGNET_TAM_COPIA);
+	BUILD_BUG_ON(SL_TAM_RECIBO != SIGNET_TAM_RECIBO);
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	b = kcalloc(3, sizeof(*b), GFP_KERNEL);
+	rc = !b ? -ENOMEM : a.copia.len != SL_TAM_COPIA || a.recibo.cap < SL_TAM_RECIBO ? -EINVAL :
+	     copy_from_user(copia, u64_to_user_ptr(a.copia.ptr), SL_TAM_COPIA) ? -EFAULT :
+	     blob_de_usuario(&a.k_pub, &b[0]) ?: blob_de_usuario(&a.k_priv, &b[1]) ?:
+	     blob_de_usuario(&a.d_pub, &b[2]);
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_liberar_copia(t, secreto, &b[0], &b[1], &b[2], copia, recibo);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "liberar: %s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
+		rc = -EIO;
+		goto fin;
+	}
+	rc = blob_a_usuario_bytes(&a.recibo, recibo, sizeof(recibo));
+	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+		rc = -EFAULT;
+	if (!rc)
+		motivo(f, "copia liberada: este dispositivo ya no la abre; recibo firmado");
+fin:
+	mutex_unlock(&global);
+libre:
+	kfree(b);
+	return rc;
+}
+
+static long op_desemparejar(struct signet_fd *f, void __user *arg)
+{
+	char cod[24];
+	struct signet_desemparejar a;
+	struct sl_blob *b;	/* d_pub_b, k_pub_b */
+	u8 *recibos = NULL;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	b = kcalloc(2, sizeof(*b), GFP_KERNEL);
+	if (a.recibos.len)
+		recibos = leer_de_usuario(&a.recibos, SL_MAX_COPIAS * SL_TAM_RECIBO);
+	rc = !b ? -ENOMEM : IS_ERR(recibos) ? PTR_ERR(recibos) :
+	     blob_de_usuario(&a.d_pub_b, &b[0]) ?: blob_de_usuario(&a.k_pub_b, &b[1]);
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_desemparejar(t, secreto, &b[0], &b[1], recibos, recibos ? a.recibos.len : 0,
+			     a.sin_recibo);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "desemparejar: %s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
+		rc = -EPERM;
+		goto fin;
+	}
+	motivo(f, "dispositivo desemparejado%s", a.sin_recibo ? " (sin recibo)" : "");
+fin:
+	mutex_unlock(&global);
+libre:
+	if (!IS_ERR_OR_NULL(recibos))
+		kvfree(recibos);
 	kfree(b);
 	return rc;
 }
@@ -1276,6 +1391,7 @@ static int leer_reglas(struct signet_fd *f, const u8 *r, u32 *nivel_minimo)
 
 static long op_abrir(struct signet_fd *f, void __user *arg)
 {
+	char cod[24];
 	static const char *const nombres[] = { "N3", "N2", "N1" };
 	struct signet_abrir a;
 	struct sl_blob *d = NULL;
@@ -1361,11 +1477,13 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 			goto fin;
 		}
 	}
-	rc = sl_desenvolver(t, s, &d[0], &d[1], lic, a.licencia.len, et, sizeof(et),
-			    clave, sizeof(clave), &nclave);
+	/* La licencia original o una copia (emparejamiento); no se abre si ya se
+	 * liberó en este dispositivo. */
+	rc = sl_abrir_licencia(t, s, &d[0], &d[1], lic, a.licencia.len, reglas,
+			       sizeof(reglas), clave, sizeof(clave), &nclave);
 	tpm_cerrar(t, chip);
 	if (rc) {
-		motivo(f, "%s (0x%lx)", explicar_tpm(rc), rc);
+		motivo(f, "%s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
 		rc = -EACCES;
 		goto fin;
 	}
@@ -1549,6 +1667,12 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case SIGNET_IOC_COPIAR:
 		rc = op_copiar(f, p);
+		break;
+	case SIGNET_IOC_LIBERAR:
+		rc = op_liberar(f, p);
+		break;
+	case SIGNET_IOC_DESEMPAREJAR:
+		rc = op_desemparejar(f, p);
 		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);

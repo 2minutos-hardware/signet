@@ -27,6 +27,12 @@
  *       emparejamiento (SPEC 13): B da su identidad (su EK); la llave L le pone
  *       un reto; B lo resuelve; L comprueba la atestación y le copia una
  *       licencia (para B, sin que la clave de la canción salga del kernel).
+ *   signet-arranque liberar DIR COPIA RECIBO
+ *       B devuelve su copia: ya no la abre (ni restaurando el archivo) y firma
+ *       el recibo.
+ *   signet-arranque desemparejar DIR_B RECIBO|-
+ *       la llave desempareja a B con su recibo, o sin él («-», como mucho 4
+ *       veces: dispositivo perdido).
  *   signet-arranque aprobar-uki DIR UKI.efi
  *       con el sistema ya arrancado: el módulo aprueba él mismo una UKI firmada
  *       por la fundación (sin la autoridad) y deja la aprobación local en
@@ -521,6 +527,43 @@ static int copiar(char **v)
 	return 0;
 }
 
+static int liberar(const char *dir, const char *ruta_copia, const char *salida)
+{
+	static uint8_t recibo[SIGNET_TAM_RECIBO];
+	struct signet_liberar a;
+
+	a.k_pub = blob_de(dir, "k.pub");
+	a.k_priv = blob_de(dir, "k.priv");
+	a.d_pub = blob_de(dir, "d.pub");
+	a.copia = blob_de(ruta_copia, NULL);
+	a.recibo = (struct signet_blob){ (uintptr_t)recibo, 0, sizeof(recibo) };
+	if (ioctl(fd, SIGNET_IOC_LIBERAR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(".", salida, recibo, a.recibo.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
+static int desemparejar(const char *dir_b, const char *ruta_recibo)
+{
+	struct signet_desemparejar a = { 0 };
+
+	a.d_pub_b = blob_de(dir_b, "d.pub");
+	a.k_pub_b = blob_de(dir_b, "k.pub");
+	if (!strcmp(ruta_recibo, "-"))
+		a.sin_recibo = 1;
+	else
+		a.recibos = blob_de(ruta_recibo, NULL);
+	if (ioctl(fd, SIGNET_IOC_DESEMPAREJAR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
 static int resellar(const char *dir)
 {
 	static uint8_t np[1024], npriv[1024];
@@ -618,6 +661,10 @@ int main(int argc, char **argv)
 		return atestar(argv[2], argv[3], argv[4]);
 	if (!strcmp(argv[1], "copiar") && argc == 11)
 		return copiar(argv + 2);
+	if (!strcmp(argv[1], "liberar") && argc == 5)
+		return liberar(argv[2], argv[3], argv[4]);
+	if (!strcmp(argv[1], "desemparejar") && argc == 4)
+		return desemparejar(argv[2], argv[3]);
 
 	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());

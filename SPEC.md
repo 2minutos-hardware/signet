@@ -498,10 +498,11 @@ decrypted audio.
 
 This section is a design for review. Attestation and pairing (13.2 and
 13.3) work in the N2 kernel module and are tested in two VMs, each with its
-own TPM (steps 18 and 19 of `n2/demo_vm.sh`), and in the TPM core with two
-swtpm devices (`n2/pruebas/prueba_emparejar.sh`). The pairing table, PIN,
-owner identity `T` and the rest are described so that they can be criticised
-before they are built.
+own TPM (steps 18 to 21 of `n2/demo_vm.sh`), and in the TPM core with two
+swtpm devices (`n2/pruebas/prueba_emparejar.sh`). So do the pairing table,
+copy serials, released copies, receipts and unpairing (13.4). The PIN, owner
+identity `T`, lending, resale, recovery and theft are described so that they
+can be criticised before they are built.
 
 A purchase that only plays on one device is not ownership. The owner needs to
 play it on all their devices, keep it when a device breaks, and lend or sell
@@ -614,6 +615,17 @@ as its authValue: an NV index cannot be rolled back by copying files.
 To release a copy, the device's module adds its serial to the list and signs
 a **release receipt** with K_B: `{purchase, copy serial, device ID}`. The key
 accepts receipts only from devices in its table.
+
+In the reference module, all of this state lives in one NV index
+(`0x0181A111`, 1680 bytes) whose authValue is S and whose contents carry an
+HMAC with S: root can neither read it (to keep it and restore it later) nor
+forge it, and if it deletes it and creates another, the HMAC fails. A copy is
+`licence (256) || serial (8) || purchase (16)`, where the purchase ID is the
+first 16 bytes of `H(original licence)`, and its OAEP label is
+`hex(H(rules || serial)[:16]) || 0x00`, so a copy cannot be opened under
+another serial. A receipt is `"SGB1" || purchase || serial || device ID ||
+signature`, signed by K over `H("signet-liberacion" || purchase || serial ||
+device ID)`.
 
 ### 13.5 Lending and resale
 

@@ -185,4 +185,11 @@ titulo "19. B reproduce la compra con su copia; lo que suena lleva la marca de B
 vm_b reproducir_copia.sh
 $S detectar "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" | tail -3
 
+titulo "20. B devuelve su copia: ya no la abre, ni con el archivo guardado de antes"
+vm_b liberar.sh
+cp "$CB/recibo.bin" "$C/emparejar/"
+
+titulo "21. La llave desempareja a B con su recibo"
+vm desemparejar.sh
+
 titulo "Fin"

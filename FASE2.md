@@ -475,8 +475,19 @@ la demo de la VM (pasos 18 y 19) empareja dos VM, cada una con su TPM: B no
 puede abrir la compra antes, un reto falsificado no vale, y después B
 reproduce con su copia y lo que suena lleva su marca.
 
-Falta: la tabla de emparejados con PIN y la identidad del dueño, los recibos
-de liberación, el préstamo y la reventa (SPEC 13.1, 13.4 y 13.5).
+**Tabla, copias y recibos (SPEC 13.4):** el estado de propiedad vive en un
+índice NV (`0x0181A111`) que solo se lee y se escribe con S y lleva un HMAC
+con S: root no puede leerlo para restaurarlo luego, ni falsificarlo. Ahí
+están la tabla de emparejados (hasta 8, con el nombre de su K), las copias
+dadas (compra, serie, dispositivo) y las liberadas en este dispositivo. Cada
+copia lleva su número de serie en la etiqueta OAEP. `signet-arranque liberar`
+(B devuelve una copia: ya no la abre, ni restaurando el archivo, y firma un
+recibo con K) y `desemparejar` (la llave, con los recibos; sin ellos, como
+mucho 4 veces). Probado en la VM (pasos 20 y 21) y en
+`prueba_emparejar.sh`.
+
+Falta: el PIN y la identidad del dueño, el préstamo y la reventa (SPEC 13.1 y
+13.5).
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

@@ -100,7 +100,44 @@ arranque $PL "$D/tpm_L"
 debe_fallar $N $PL arrancar "$D/L" -e "$D/reto3.bin" "$D/B" 0 "$D/atestacion3.bin" \
   "$D/licencia.bin" "$D/reglas.bin" "$D/robada.bin"
 
-titulo "8. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
+titulo "8. B devuelve su copia: ya no la abre, ni restaurándola de una copia de seguridad"
+cp "$D/licencia_B.bin" "$D/licencia_B_guardada.bin"   # root se guarda el archivo
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/B" -x "$D/licencia_B.bin" "$D/recibo.bin" | grep -v "^  ("
+arranque $PB "$D/tpm_B"
+debe_fallar $N $PB arrancar "$D/B" -l "$D/licencia_B_guardada.bin" "$D/reglas.bin"
+
+titulo "9. La llave desempareja a B con su recibo; uno falsificado no vale"
+python3 - "$D" <<'PY2'
+import sys
+d = sys.argv[1]
+b = bytearray(open(f"{d}/recibo.bin", "rb").read()); b[21] ^= 1     # otra serie
+open(f"{d}/recibo_falso.bin", "wb").write(b)
+PY2
+arranque $PL "$D/tpm_L"
+debe_fallar $N $PL arrancar "$D/L" -d "$D/B" "$D/recibo_falso.bin"
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -d "$D/B" "$D/recibo.bin" | grep -v "^  ("
+
+titulo "10. Sin recibo (dispositivo perdido) solo se puede unas pocas veces"
+echo "  (si no, emparejar y desemparejar sin devolver daría copias sin límite)"
+for i in 1 2 3 4 5; do
+  $N - reto "$D/B" "$D/reto_$i.bin" >/dev/null
+  arranque $PB "$D/tpm_B"
+  $N $PB arrancar "$D/B" -a "$D/reto_$i.bin" 1 "$D/atest_$i.bin" >/dev/null
+  arranque $PL "$D/tpm_L"
+  $N $PL arrancar "$D/L" -e "$D/reto_$i.bin" "$D/B" 1 "$D/atest_$i.bin" \
+    "$D/licencia.bin" "$D/reglas.bin" "$D/copia_$i.bin" >/dev/null
+  arranque $PL "$D/tpm_L"
+  if [ $i -lt 5 ]; then
+    $N $PL arrancar "$D/L" -d "$D/B" - | grep -v "^  ("
+  else
+    echo "  La quinta vez:"
+    debe_fallar $N $PL arrancar "$D/L" -d "$D/B" -
+  fi
+done
+
+titulo "11. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
 echo "  (root crea su D y su K en el TPM de verdad de B y las atestigua él mismo;"
 echo "   si colara, descifraría la copia con su D: la clave de la canción en claro)"
 arranque $PB "$D/tpm_B"

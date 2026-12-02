@@ -412,6 +412,38 @@ int main(int argc, char **argv)
 					morir(argv[i + 3], -EIO);
 				fclose(f);
 				printf("atestación de este dispositivo en %s\n", argv[i + 3]);
+			} else if (!strcmp(argv[i], "-x") && i + 2 < argc) {
+				/* B: libera su copia y firma el recibo. */
+				u8 c[SL_TAM_COPIA], recibo[SL_TAM_RECIBO];
+				size_t nc;
+
+				leer(NULL, argv[i + 1], c, sizeof(c), &nc);
+				leer_blob(argv[3], "d.pub", &dpub);
+				rc = nc != sizeof(c) ? -EINVAL :
+				     sl_liberar_copia(&t, secreto, &kpub, &kpriv, &dpub, c, recibo);
+				if (rc)
+					morir("liberar", rc);
+				f = fopen(argv[i + 2], "wb");
+				if (!f || fwrite(recibo, 1, sizeof(recibo), f) != sizeof(recibo))
+					morir(argv[i + 2], -EIO);
+				fclose(f);
+				printf("copia liberada: este dispositivo ya no la abre; recibo en %s\n",
+				       argv[i + 2]);
+			} else if (!strcmp(argv[i], "-d") && i + 2 < argc) {
+				/* La llave: desempareja a B con su recibo (o «-»: sin él). */
+				static struct sl_blob kb, db;
+				u8 recibo[SL_TAM_RECIBO];
+				size_t nrec = 0;
+				int sin = !strcmp(argv[i + 2], "-");
+
+				leer_blob(argv[i + 1], "k.pub", &kb);
+				leer_blob(argv[i + 1], "d.pub", &db);
+				if (!sin)
+					leer(NULL, argv[i + 2], recibo, sizeof(recibo), &nrec);
+				rc = sl_desemparejar(&t, secreto, &db, &kb, recibo, nrec, sin);
+				if (rc)
+					morir("desemparejar", rc);
+				printf("dispositivo desemparejado%s\n", sin ? " (sin recibo)" : "");
 			} else if (!strcmp(argv[i], "-e") && i + 7 < argc) {
 				/* La llave: comprueba a B y le copia la licencia. */
 				static struct sl_blob kb, db, cd, ck;
@@ -456,17 +488,19 @@ int main(int argc, char **argv)
 					morir("emparejar: el lanzamiento exige un nivel mayor que el de B", -EPERM);
 				leer_blob(argv[3], "d.pub", &dpub);
 				leer_blob(argv[3], "d.priv", &dpriv);
-				sl_etiqueta_reglas(reglas, nr, et);
-				rc = sl_desenvolver(&t, secreto, &dpub, &dpriv, lic, nl,
-						    et, sizeof(et), clave, sizeof(clave), &nc);
-				if (!rc)
-					rc = sl_reenvolver(&t, clave, nc, &db, et, sizeof(et), copia);
-				sl_borrar(clave, sizeof(clave));
-				if (rc)
-					morir("copiar la licencia", rc);
-				f = fopen(argv[i + 7], "wb");
-				if (!f || fwrite(copia, 1, 256, f) != 256)
-					morir(argv[i + 7], -EIO);
+				{
+					u8 nk[34], c[SL_TAM_COPIA];
+
+					sl_nombre_de_publica(&kb, nk);
+					rc = sl_copiar_para(&t, secreto, &dpub, &dpriv, lic, nl, reglas, nr,
+							    &db, nk, (u8)nivel, c);
+					if (rc)
+						morir("copiar la licencia", rc);
+					f = fopen(argv[i + 7], "wb");
+					if (!f || fwrite(c, 1, sizeof(c), f) != sizeof(c))
+						morir(argv[i + 7], -EIO);
+				}
+				(void)et; (void)clave; (void)copia; (void)nc;
 				fclose(f);
 				printf("licencia copiada para B en %s\n", argv[i + 7]);
 			}
@@ -481,9 +515,10 @@ int main(int argc, char **argv)
 			leer(NULL, argv[i + 2], reglas, sizeof(reglas), &nr);
 			leer_blob(argv[3], "d.pub", &dpub);
 			leer_blob(argv[3], "d.priv", &dpriv);
-			sl_etiqueta_reglas(reglas, nr, et);
-			rc = sl_desenvolver(&t, secreto, &dpub, &dpriv, lic, nl,
-					    et, sizeof(et), clave, sizeof(clave), &nc);
+			(void)et;
+			/* La original (256 bytes) o una copia (con su serie). */
+			rc = sl_abrir_licencia(&t, secreto, &dpub, &dpriv, lic, nl, reglas, nr,
+					       clave, sizeof(clave), &nc);
 			if (rc)
 				morir("desenvolver", rc);
 			sl_sha256(clave, nc, h);

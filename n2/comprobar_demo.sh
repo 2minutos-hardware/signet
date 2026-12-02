@@ -50,6 +50,10 @@ hay 1 "emparejar: B atestigua sus claves" "atestación de este dispositivo (nive
 hay 1 "emparejar: un reto falsificado no vale" "ese reto no lo ha puesto esta llave"
 hay 1 "emparejar: la llave copia la licencia para B" "licencia copiada para B"
 hay 1 "emparejar: lo que suena en B lleva la marca de B" "salió del dispositivo 'Coche de Ana (B)'"
+hay 1 "B libera su copia" "copia liberada: este dispositivo ya no la abre"
+hay 1 "una copia liberada no se abre ni restaurada" "ya se liberó en este dispositivo"
+hay 1 "un recibo falsificado no vale" "el recibo no vale"
+hay 1 "la llave desempareja a B con su recibo" "✓ dispositivo desemparejado"
 no_hay "ningún ataque ha funcionado" "‼"
 no_hay "nadie ha robado la clave" "CLAVE ROBADA"
 
