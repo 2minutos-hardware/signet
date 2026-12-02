@@ -7,7 +7,8 @@
 # Qué toca del TPM, y deja como estaba al terminar (aunque algo falle):
 #   - el PCR 23 (de aplicaciones, se puede reiniciar) hace de PCR de fase, en
 #     lugar del 11 del sistema; un «arranque» es reiniciarlo y extenderlo;
-#   - crea el contador NV 0x0181A110 (owner) y lo borra al final;
+#   - crea el contador NV 0x0181A110 y el índice del estado de propiedad
+#     0x0181A111 (owner), y los borra al final;
 #   - objetos y sesiones temporales, que se vacían.
 # Necesita: acceso a /dev/tpmrm0 (grupo tss), owner sin contraseña, y la raíz
 # del fabricante en n2/raices_tpm/ (para Pluton, la de Microsoft; los
@@ -19,6 +20,7 @@ RAIZ="$(dirname "$N2")"
 D="${1:-$AQUI/salida_tpm_real}"
 T=/dev/tpmrm0
 NV=0x0181A110
+NV_ESTADO=0x0181A111
 AUTORIDAD="$N2/vm/claves/autoridad.pem"
 export TPM2TOOLS_TCTI="device:$T"
 rm -rf "$D"; mkdir -p "$D/disp"
@@ -36,6 +38,7 @@ export SIGNET_INTERMEDIOS="$D/intermedios.der"
 
 limpiar() {
   tpm2_nvundefine -C o $NV 2>/dev/null && echo "  (contador $NV borrado)" || true
+  tpm2_nvundefine -C o $NV_ESTADO 2>/dev/null && echo "  (estado $NV_ESTADO borrado)" || true
   $N $T reiniciar-pcr 2>/dev/null && echo "  (PCR 23 a cero)" || true
 }
 trap limpiar EXIT
@@ -51,9 +54,11 @@ arranque() {   # simula un arranque: PCR 23 a cero, «UKI» medida y enter-initr
 
 titulo "0. El TPM de este equipo"
 tpm2_getcap properties-fixed | awk '/TPM2_PT_MANUFACTURER:/{f=1} f&&/value:/{print "  fabricante: " $2; exit}'
-if tpm2_getcap handles-nv-index | grep -qi "$NV"; then
-  echo "  ‼ el índice $NV ya existe: no sigo"; trap - EXIT; exit 1
-fi
+for i in $NV $NV_ESTADO; do
+  if tpm2_getcap handles-nv-index | grep -qi "$i"; then
+    echo "  ‼ el índice $i ya existe: no sigo"; trap - EXIT; exit 1
+  fi
+done
 
 titulo "1. La EK es auténtica: su cadena llega a la raíz del fabricante"
 $N $T ek
