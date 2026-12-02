@@ -199,10 +199,22 @@ o con una EK distinta, se niega con un motivo claro.
   la fábrica: crea la EK P-256, pide su certificado a `swtpm_localca` con
   nuestra CA y lo escribe en `0x01C0000A` con la jerarquía de plataforma,
   junto con el intermedio en `0x01C00100`.
-- **Este portátil (Pluton):** tiene la EK P-256 certificada en `0x01C0000A` y
-  el intermedio del dispositivo en `0x01C00100`; el analizador del kernel
-  acepta los dos. Para comprobar la cadena entera harían falta el intermedio
-  de AMD y la raíz de Microsoft, que no van en el TPM.
+- **Este portátil (Pluton):** la cadena es EK (`0x01C0000A`) → intermedio del
+  dispositivo (`0x01C00100`) → intermedio de AMD → Microsoft Pluton Policy
+  CA A → Microsoft Pluton Root CA 2021. Los dos del medio no están en el TPM:
+  se descargan de la dirección que da cada certificado y van en
+  `n2/raices_tpm/` (véase su LEEME). El módulo los recibe de disco
+  (`SIGNET_IOC_INTERMEDIOS`; `signet-arranque` los lee de
+  `/etc/signet/intermedios_tpm/`) y los comprueba con el resto de la cadena:
+  no hace falta fiarse de ellos.
+- **Prueba en el TPM de verdad:** `n2/pruebas/prueba_tpm_real.sh` pasa el
+  núcleo por el Pluton de este portátil: la EK con su cadena hasta la raíz de
+  Microsoft, aprovisionar (unos 10 s, por las dos claves RSA), desprecintar,
+  abrir la licencia (la clave es la del HSM), revocar con el contador NV de
+  verdad y los ataques (fase cerrada, versión revocada, reglas rebajadas y los
+  tres del bus). Usa el PCR 23 en lugar del 11 (se puede reiniciar, así se
+  simulan los arranques) y deja el TPM como estaba: borra el contador y pone
+  el PCR 23 a cero.
 - **Lecturas:** los PCR y el contador también se leen con sesiones con sal
   para la EK, así que sus respuestas van autenticadas por HMAC.
 

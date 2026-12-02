@@ -21,7 +21,11 @@
  * UKI válida. Si firmara también las fases posteriores, cualquiera podría
  * desprecintar S después del cierre.
  */
+/* Las pruebas en un TPM de verdad usan el 23 (se puede reiniciar) para no
+ * tocar el 11 del sistema: -DSIGNET_PCR_FASE=23. */
+#ifndef SIGNET_PCR_FASE
 #define SIGNET_PCR_FASE		11
+#endif
 #define SIGNET_FASE_ENTRAR	"enter-initrd"
 #define SIGNET_FASE_SALIR	"leave-initrd"
 

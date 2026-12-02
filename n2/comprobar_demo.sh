@@ -29,6 +29,7 @@ no_hay() {   # descripción  texto
 }
 
 echo "Comprobación de la demo N2:"
+hay 1 "el módulo recibe los intermedios de la EK desde disco" "intermedios de la EK desde disco"
 hay 1 "aprovisiona el dispositivo" "✓ dispositivo aprovisionado"
 hay 4 "reproduce (pasos 4, 11, 12, 15, 17)" "tramas enviadas cifradas al kernel"
 hay 2 "la marca sale en los altavoces y tras la grabación" "MARCA ENCONTRADA"

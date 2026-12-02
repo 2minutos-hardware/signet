@@ -303,7 +303,10 @@ Before opening the first salted session, the module:
    `TPM2_GetCapability(TPM_CAP_HANDLES)` lists from `0x01C00100` onwards (up
    to four), with `TPM2_NV_Read` and the index's empty authorisation;
 3. verifies the chain up to one of the **TPM manufacturer roots compiled into
-   the module**. The reference module uses the kernel's X.509 parser and a
+   the module**, adding any intermediates that are not in the TPM and are
+   supplied from disk (they need not be trusted, since they are verified like
+   the rest; an AMD Pluton, for example, needs AMD's intermediate and
+   Microsoft's Pluton Policy CA A). The reference module uses the kernel's X.509 parser and a
    keyring restricted with `key_or_keyring:<roots>:chain`;
 4. checks that the certified key is P-256 and equals the EK the TPM
    returned.

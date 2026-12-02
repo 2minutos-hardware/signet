@@ -20,6 +20,9 @@ n2/modulo/signet_raices.h
 n2/modulo/signet_fundacion.h
 n2/pruebas/prueba_nucleo
 n2/pruebas/salida/
+n2/pruebas/salida_tpm_real/
+n2/pruebas/prueba_tpm_real
+n2/pruebas/raices_tpm_real.h
 n2/arranque/signet-arranque
 *.o
 *.ko

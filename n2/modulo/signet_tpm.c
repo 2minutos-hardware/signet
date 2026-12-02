@@ -33,6 +33,7 @@
 #define CC_PCR_READ		0x0000017E
 #define CC_POLICY_PCR		0x0000017F
 #define CC_PCR_EXTEND		0x00000182
+#define CC_PCR_RESET		0x0000013D
 #define CC_POLICY_GET_DIGEST	0x00000189
 
 #define RH_OWNER		0x40000001
@@ -820,7 +821,9 @@ static int comprobar_ek(struct sl_tpm *t, const u8 xy[64])
 	ek = (struct sl_der){ t->certs, n };
 	usado = n;
 	nindices = nv_cadena(t, indices);
-	for (i = j = 0; j < nindices; j++) {
+	for (i = 0; i < t->nintermedios && i < SL_MAX_CADENA; i++)
+		cadena[i] = t->intermedios[i];
+	for (j = 0; j < nindices && i < SL_MAX_CADENA; j++) {
 		if (nv_leer_todo(t, indices[j], t->certs + usado,
 				 sizeof(t->certs) - usado, &n))
 			continue;
@@ -1705,6 +1708,40 @@ int sl_revocar(struct sl_tpm *t, const struct sl_autoridad *a,
 	if (!rc)
 		rc = sl_contador(t, contador);
 	return rc;
+}
+
+int sl_reiniciar_pcr(struct sl_tpm *t, unsigned int pcr)
+{
+	struct orden o = { .cc = CC_PCR_RESET, .nh = 1, .auth = AUTH_PW };
+
+	o.handles[0] = pcr;
+	return ejecutar(t, &o);
+}
+
+int sl_partir_der(const u8 *b, size_t n, struct sl_der *der, int max)
+{
+	size_t p = 0, l, cab;
+	int k = 0;
+
+	while (p + 4 <= n && k < max && b[p] == 0x30) {
+		if (b[p + 1] < 0x80) {
+			l = b[p + 1];
+			cab = 2;
+		} else if (b[p + 1] == 0x81) {
+			l = b[p + 2];
+			cab = 3;
+		} else if (b[p + 1] == 0x82) {
+			l = (size_t)b[p + 2] << 8 | b[p + 3];
+			cab = 4;
+		} else {
+			break;
+		}
+		if (cab + l > n - p)
+			break;
+		der[k++] = (struct sl_der){ b + p, cab + l };
+		p += cab + l;
+	}
+	return k;
 }
 
 int sl_extender(struct sl_tpm *t, unsigned int pcr, const char *suceso)

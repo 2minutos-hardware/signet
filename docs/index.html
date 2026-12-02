@@ -82,7 +82,7 @@
     <a class="boton" href="https://github.com/2minutos-hardware/signet">Source code and docs on GitHub</a>
     <a href="https://github.com/2minutos-hardware/signet/blob/main/SPEC.md">Read the specification (v0.1 draft)</a>
   </div>
-  <p class="aviso">Research prototype. Everything runs in emulators and nothing has been security-reviewed yet.</p>
+  <p class="aviso">Research prototype. Mostly tested in emulators, and nothing has been security-reviewed yet.</p>
 </header>
 
 <section>
@@ -167,7 +167,7 @@
   </ul>
   <h3>Not shown yet</h3>
   <ul class="lista">
-    <li class="aun">Real hardware: everything runs in emulators (QEMU, swtpm), with fixed emulated device secrets.</li>
+    <li class="aun">Real hardware, beyond the TPM: the TPM core has run on a laptop's AMD Pluton (its endorsement key verified up to Microsoft's root), but the kernel module and the TEE still run in emulators.</li>
     <li class="aun">Physical attacks on the chips, and a real secure audio path for N1.</li>
     <li class="aun">Watermark robustness with real music, lossy compression and resampling.</li>
     <li class="aun">Bluetooth on N2, and coexistence with desktop sound servers.</li>

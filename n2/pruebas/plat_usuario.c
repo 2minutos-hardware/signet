@@ -20,7 +20,11 @@
 #include <openssl/x509_vfy.h>
 
 #include "signet_plat.h"
+#ifdef SIGNET_RAICES_ARCHIVO		/* otras raíces (prueba en un TPM de verdad) */
+#include SIGNET_RAICES_ARCHIVO
+#else
 #include "signet_raices.h"
+#endif
 #include "signet_tpm.h"
 
 void sl_sha256(const u8 *datos, size_t n, u8 salida[32])

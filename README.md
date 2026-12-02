@@ -18,9 +18,10 @@ same open player, but each one has its own secret, its own "dialect". What
 comes out of the speakers carries an inaudible watermark that identifies the
 device.
 
-> Status: **research prototype.** Everything below runs in emulators (swtpm,
-> QEMU). Nothing here has been security-reviewed, and it is not meant to
-> protect real content yet.
+> Status: **research prototype.** Almost everything below runs in emulators
+> (swtpm, QEMU); the N2 TPM core has also run on a real TPM (AMD Pluton).
+> Nothing here has been security-reviewed, and it is not meant to protect
+> real content yet.
 
 **Specification:** [SPEC.md](SPEC.md), version 0.1 (draft). It covers the
 file format, the licence, the watermark, and the N2 and N1 profiles, with
@@ -122,8 +123,12 @@ Shown in the demos:
 
 Not shown:
 
-- **Real hardware.** Everything runs in emulators (swtpm, QEMU); emulated
-  secure storage uses a fixed hardware unique key.
+- **Real hardware, mostly.** The N2 TPM core has run on a real TPM (the AMD
+  Pluton of a laptop, with its EK verified up to Microsoft's Pluton root):
+  provisioning, unsealing, opening a licence, revocation with the real NV
+  counter, and the attacks. The kernel module, Secure Boot and N1 still run
+  in emulators (QEMU, OVMF, OP-TEE); emulated secure storage uses a fixed
+  hardware unique key.
 - **Physical attacks** on the TPM or the SoC. An active attacker on the bus
   can't read secrets, because sessions are salted to the certified EK. PCR
   and counter reads aren't authenticated yet, though, so such an attacker
@@ -145,6 +150,8 @@ Not shown:
 | `n2/arranque/` | `signet-arranque`: what the initramfs runs |
 | `n2/firmar_estado.py` | The authority: approve UKIs, revoke old versions |
 | `n2/pruebas/` | The same TPM core in user space, tested against swtpm |
+| `n2/raices_tpm/` | Public certificates of real TPM vendors (Microsoft Pluton root and intermediates) |
+| `n2/pruebas/prueba_tpm_real.sh` | The TPM core against this machine's real TPM |
 | `n2/fabricar_tpm.sh` | "Manufactures" a swtpm with a certified P-256 EK, as a TPM vendor would |
 | `n2/vm/` | Build and run the Secure Boot VM (shim → UKI) |
 | `n1/ta/`, `n1/cliente/` | The OP-TEE trusted application and its normal-world client |

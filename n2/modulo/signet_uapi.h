@@ -106,6 +106,13 @@ struct signet_aprobar_uki {
 	struct signet_blob local;	/* salida */
 };
 #define SIGNET_IOC_APROBAR_UKI	_IOWR('S', 11, struct signet_aprobar_uki)
+
+/*
+ * Intermedios de la cadena de la EK que no están en el TPM (DER seguidos,
+ * hasta 16 KiB): por ejemplo, el de AMD y el de Microsoft para Pluton. No hace
+ * falta fiarse de ellos: se comprueban con la cadena hasta una raíz compilada.
+ */
+#define SIGNET_IOC_INTERMEDIOS	_IOW('S', 12, struct signet_blob)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

@@ -49,7 +49,7 @@
 #define SL_TAM_SECRETO	32
 #define SL_MAX_BLOB	1024
 #define SL_TAM_CERTS	8192	/* certificado de la EK y su cadena */
-#define SL_MAX_CADENA	4
+#define SL_MAX_CADENA	6
 
 /* Certificados de la EK en NV (perfil de credenciales de EK del TCG). */
 #define SL_NV_EK_CERT	0x01C0000A	/* EK ECC P-256, plantilla L-2 */
@@ -69,6 +69,13 @@ struct sl_tpm {
 	u32 ek;
 	u8 ek_xy[64];		/* la de su certificado, ya comprobada */
 	int ek_ok;		/* ek_xy es válida (se puede traer de antes) */
+	/*
+	 * Intermedios de la cadena de la EK que no están en el TPM (los da quien
+	 * llama, de disco: por ejemplo, el de AMD y el de Microsoft para Pluton).
+	 * No hace falta fiarse de ellos: se comprueban con la cadena.
+	 */
+	const struct sl_der *intermedios;
+	int nintermedios;
 	u8 certs[SL_TAM_CERTS];
 	u8 cmd[SL_TAM_ORDEN];
 	u8 rsp[SL_TAM_ORDEN];
@@ -200,6 +207,12 @@ void sl_politica_local(const struct sl_pcrs *fase, const u8 pcr[32], u64 umbral,
 		       u8 digest[32]);
 void sl_mensaje_aprobacion(const struct sl_aprobacion *ap, u8 resumen[32]);
 void sl_mensaje_revocacion(const struct sl_revocacion *rv, u8 resumen[32]);
+
+/* Pone a cero un PCR que se pueda reiniciar (16 o 23). Solo para pruebas. */
+int sl_reiniciar_pcr(struct sl_tpm *t, unsigned int pcr);
+
+/* Parte una serie de certificados DER seguidos. Devuelve cuántos (hasta max). */
+int sl_partir_der(const u8 *b, size_t n, struct sl_der *der, int max);
 
 /* Extiende `pcr` con SHA-256(suceso), como hace systemd con sus fases. */
 int sl_extender(struct sl_tpm *t, unsigned int pcr, const char *suceso);

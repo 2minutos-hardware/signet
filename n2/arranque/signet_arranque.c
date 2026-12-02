@@ -57,6 +57,44 @@ static int fd;
 
 #define LOCKDOWN "/sys/kernel/security/lockdown"
 #define REGISTRO_SYSTEMD "/run/log/systemd/tpm2-measure.log"
+#define DIR_INTERMEDIOS "/etc/signet/intermedios_tpm"
+
+static const char *motivo(void);
+static void *leer(const char *dir, const char *nombre, size_t *n);
+
+/*
+ * Pasa al módulo los intermedios de la cadena de la EK que no están en el TPM
+ * (*.der de DIR_INTERMEDIOS). Sin ese directorio no hace nada.
+ */
+static void dar_intermedios(void)
+{
+	static uint8_t b[16384];
+	struct signet_blob s;
+	struct dirent *de;
+	size_t n = 0, m;
+	DIR *d = opendir(DIR_INTERMEDIOS);
+	uint8_t *c;
+
+	if (!d)
+		return;
+	while ((de = readdir(d))) {
+		if (!strstr(de->d_name, ".der") || !(c = leer(DIR_INTERMEDIOS, de->d_name, &m)))
+			continue;
+		if (n + m <= sizeof(b)) {
+			memcpy(b + n, c, m);
+			n += m;
+		}
+		free(c);
+	}
+	closedir(d);
+	if (!n)
+		return;
+	s = (struct signet_blob){ (uintptr_t)b, (uint32_t)n, (uint32_t)n };
+	if (ioctl(fd, SIGNET_IOC_INTERMEDIOS, &s))
+		printf("  ✗ intermedios de la EK: %s\n", motivo());
+	else
+		printf("  ✓ %s\n", motivo());
+}
 
 /*
  * ¿Ha medido ya systemd la fase enter-initrd en el PCR 11? Su registro es
@@ -416,6 +454,7 @@ int main(int argc, char **argv)
 		perror("/dev/signet");
 		return 1;
 	}
+	dar_intermedios();
 	if (!strcmp(argv[1], "convertir") && argc == 4)
 		return convertir(argv[2], argv[3]);
 	if (!strcmp(argv[1], "resellar") && argc == 3)

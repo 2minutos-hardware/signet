@@ -98,6 +98,11 @@ zstd -q -d -f "$MODS/kernel/sound/drivers/snd-aloop.ko.zst" -o "$R/m/snd-aloop.k
 cp construccion/signet.ko construccion/signet_modificado.ko "$R/m/"
 cp construccion/signet-arranque "$R/bin/"
 echo "$VERSION" > "$R/etc/signet-version"
+# Intermedios de la cadena de la EK desde disco (en un Pluton, los de AMD y
+# Microsoft). El de pruebas ya está en la NV del swtpm, pero así se prueba
+# también este camino.
+mkdir -p "$R/etc/signet/intermedios_tpm"
+cp "$VM/claves/fabricante_tpm/intermedio.der" "$R/etc/signet/intermedios_tpm/"
 cat > "$R/init" <<'INIT'
 #!/bin/busybox sh
 /bin/busybox --install -s /bin

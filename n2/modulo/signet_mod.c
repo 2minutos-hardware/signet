@@ -116,6 +116,11 @@ static u32 nivel_efectivo(void)
  */
 static u8 ek_xy[64];
 static bool ek_comprobada;
+/* Intermedios de disco (SIGNET_IOC_INTERMEDIOS). */
+#define TAM_INTERMEDIOS	16384
+static u8 *intermedios;
+static struct sl_der intermedios_der[SL_MAX_CADENA];
+static int nintermedios;
 
 static struct sl_tpm *tpm_abrir(struct tpm_chip **chip)
 {
@@ -135,6 +140,8 @@ static struct sl_tpm *tpm_abrir(struct tpm_chip **chip)
 		return ERR_PTR(-ENOMEM);
 	}
 	t->transporte = *chip;
+	t->intermedios = intermedios_der;
+	t->nintermedios = nintermedios;
 	if (READ_ONCE(ek_comprobada)) {
 		memcpy(t->ek_xy, ek_xy, sizeof(ek_xy));
 		t->ek_ok = 1;
@@ -564,6 +571,35 @@ libre:
 	vfree(pe);
 	kfree(b);
 	return rc;
+}
+
+static long op_intermedios(struct signet_fd *f, void __user *arg)
+{
+	struct signet_blob b;
+	u8 *nuevo;
+	int n;
+
+	if (copy_from_user(&b, arg, sizeof(b)))
+		return -EFAULT;
+	if (!b.len || b.len > TAM_INTERMEDIOS) {
+		motivo(f, "intermedios: tamaño no válido");
+		return -EINVAL;
+	}
+	nuevo = kmalloc(b.len, GFP_KERNEL);
+	if (!nuevo)
+		return -ENOMEM;
+	if (copy_from_user(nuevo, u64_to_user_ptr(b.ptr), b.len)) {
+		kfree(nuevo);
+		return -EFAULT;
+	}
+	mutex_lock(&global);
+	kfree(intermedios);
+	intermedios = nuevo;
+	n = sl_partir_der(nuevo, b.len, intermedios_der, SL_MAX_CADENA);
+	nintermedios = n;
+	mutex_unlock(&global);
+	motivo(f, "%d intermedios de la EK desde disco", n);
+	return 0;
 }
 
 static long op_convertir(struct signet_fd *f, void __user *arg)
@@ -1180,6 +1216,9 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case SIGNET_IOC_APROBAR_UKI:
 		rc = op_aprobar_uki(f, p);
 		break;
+	case SIGNET_IOC_INTERMEDIOS:
+		rc = op_intermedios(f, p);
+		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);
 		break;
@@ -1248,6 +1287,7 @@ static int __init signet_init(void)
 static void __exit signet_exit(void)
 {
 	misc_deregister(&signet_misc);
+	kfree(intermedios);
 	memzero_explicit(secreto, sizeof(secreto));
 	base = 0;
 }

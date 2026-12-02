@@ -20,6 +20,11 @@
  *   prueba_nucleo PUERTO desprecintar DIR LOCAL.apl
  *   prueba_nucleo PUERTO contador
  *   prueba_nucleo PUERTO pcr N
+ *   prueba_nucleo PUERTO ek                  comprueba la EK con su certificado
+ *   prueba_nucleo PUERTO reiniciar-pcr       pone a cero el PCR de fase (si es 16 o 23)
+ *
+ * SIGNET_INTERMEDIOS=ARCHIVO: intermedios de la cadena de la EK que no están
+ * en el TPM (DER seguidos), como el de AMD y el de Microsoft para Pluton.
  *   prueba_nucleo - id DIR
  *   prueba_nucleo - marca ID CANALES < pcm > pcm_marcado
  */
@@ -171,6 +176,15 @@ int main(int argc, char **argv)
 		puerto = atoi(argv[1]);
 	}
 	t.transporte = &puerto;
+	if (getenv("SIGNET_INTERMEDIOS")) {
+		static u8 b[16384];
+		static struct sl_der der[SL_MAX_CADENA];
+		size_t n;
+
+		leer(NULL, getenv("SIGNET_INTERMEDIOS"), b, sizeof(b), &n);
+		t.intermedios = der;
+		t.nintermedios = sl_partir_der(b, n, der, SL_MAX_CADENA);
+	}
 	signet_pcrs_fase(&fase);
 	signet_pcrs_fijos(&fijos);
 
@@ -196,6 +210,24 @@ int main(int argc, char **argv)
 		rc = sl_extender(&t, SIGNET_PCR_FASE, argv[3]);
 		if (rc)
 			morir("extender", rc);
+		return 0;
+	}
+	if (!strcmp(argv[2], "ek") && argc == 3) {
+		rc = sl_primaria(&t);
+		if (rc)
+			morir("ek", rc);
+		sl_soltar(&t);
+		printf("EK comprobada con su certificado (%d intermedios de disco); x = ",
+		       t.nintermedios);
+		for (i = 0; i < 8; i++)
+			printf("%02x", t.ek_xy[i]);
+		printf("…\n");
+		return 0;
+	}
+	if (!strcmp(argv[2], "reiniciar-pcr") && argc == 3) {
+		rc = sl_reiniciar_pcr(&t, SIGNET_PCR_FASE);
+		if (rc)
+			morir("reiniciar-pcr", rc);
 		return 0;
 	}
 	if (!strcmp(argv[2], "pcr") && argc == 4) {
