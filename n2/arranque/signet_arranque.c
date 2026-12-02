@@ -30,6 +30,11 @@
  *   signet-arranque liberar DIR COPIA RECIBO
  *       B devuelve su copia: ya no la abre (ni restaurando el archivo) y firma
  *       el recibo.
+ *   signet-arranque transferir DIR_L DIR_R RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS venta|prestamo MS SALIDA
+ *       la llave vende (o presta MS ms de uso) una compra a la llave de otro
+ *       dueño, ya atestiguada como para emparejar.
+ *   signet-arranque recoger DIR_B RECIBO
+ *       la llave recoge una copia, o un préstamo devuelto, con su recibo.
  *   signet-arranque desemparejar DIR_B RECIBO|-
  *       la llave desempareja a B con su recibo, o sin él («-», como mucho 4
  *       veces: dispositivo perdido).
@@ -494,6 +499,50 @@ static uint8_t *leer_aprobaciones(const char *dir, size_t *n)
 	return b;
 }
 
+/* v: DIR_L DIR_B RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS ... */
+static void rellenar_copiar(struct signet_copiar *a, char **v, uint8_t *salida, size_t cap)
+{
+	size_t m;
+
+	memset(a, 0, sizeof(*a));
+	a->reto = blob_de(v[2], NULL);
+	a->k_pub_b = blob_de(v[1], "k.pub");
+	a->d_pub_b = blob_de(v[1], "d.pub");
+	a->d_crea_b = blob_de(v[1], "d.crea");
+	a->k_crea_b = blob_de(v[1], "k.crea");
+	a->atestacion = blob_de(v[3], NULL);
+	a->nivel_b = (uint32_t)atoi(v[4]);
+	{
+		uint8_t *apr = leer_aprobaciones(v[5], &m);
+
+		a->aprobaciones = blob(apr, m);
+	}
+	a->d_pub = blob_de(v[0], "d.pub");
+	a->d_priv = blob_de(v[0], "d.priv");
+	a->licencia = blob_de(v[6], NULL);
+	a->reglas = blob_de(v[7], NULL);
+	a->copia = (struct signet_blob){ (uintptr_t)salida, 0, (uint32_t)cap };
+}
+
+static int transferir(char **v)
+{
+	/* v: ... REGLAS venta|prestamo MS SALIDA */
+	static uint8_t lic[SIGNET_TAM_PRESTAMO];
+	struct signet_transferir a;
+
+	rellenar_copiar(&a.c, v, lic, sizeof(lic));
+	a.tipo = !strcmp(v[8], "venta") ? 1 : 2;
+	a.relleno2 = 0;
+	a.duracion_ms = strtoull(v[9], NULL, 10);
+	if (ioctl(fd, SIGNET_IOC_TRANSFERIR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	escribir(".", v[10], lic, a.c.copia.len);
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
 static int copiar(char **v)
 {
 	/* v: DIR_L DIR_B RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS SALIDA */
@@ -546,7 +595,7 @@ static int liberar(const char *dir, const char *ruta_copia, const char *salida)
 	return 0;
 }
 
-static int desemparejar(const char *dir_b, const char *ruta_recibo)
+static int desemparejar_o_recoger(const char *dir_b, const char *ruta_recibo, int recoger)
 {
 	struct signet_desemparejar a = { 0 };
 
@@ -556,12 +605,17 @@ static int desemparejar(const char *dir_b, const char *ruta_recibo)
 		a.sin_recibo = 1;
 	else
 		a.recibos = blob_de(ruta_recibo, NULL);
-	if (ioctl(fd, SIGNET_IOC_DESEMPAREJAR, &a)) {
+	if (ioctl(fd, recoger ? SIGNET_IOC_RECOGER : SIGNET_IOC_DESEMPAREJAR, &a)) {
 		printf("  ✗ %s\n", motivo());
 		return 1;
 	}
 	printf("  ✓ %s\n", motivo());
 	return 0;
+}
+
+static int desemparejar(const char *dir_b, const char *ruta_recibo)
+{
+	return desemparejar_o_recoger(dir_b, ruta_recibo, 0);
 }
 
 static int resellar(const char *dir)
@@ -665,6 +719,10 @@ int main(int argc, char **argv)
 		return liberar(argv[2], argv[3], argv[4]);
 	if (!strcmp(argv[1], "desemparejar") && argc == 4)
 		return desemparejar(argv[2], argv[3]);
+	if (!strcmp(argv[1], "recoger") && argc == 4)
+		return desemparejar_o_recoger(argv[2], argv[3], 1);
+	if (!strcmp(argv[1], "transferir") && argc == 13)
+		return transferir(argv + 2);
 
 	if (ioctl(fd, fase_de_systemd() ? SIGNET_IOC_ENTRAR_SYSTEMD : SIGNET_IOC_ENTRAR)) {
 		printf("  ✗ %s\n", motivo());

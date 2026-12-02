@@ -417,9 +417,13 @@ int main(int argc, char **argv)
 				u8 c[SL_TAM_COPIA], recibo[SL_TAM_RECIBO];
 				size_t nc;
 
-				leer(NULL, argv[i + 1], c, sizeof(c), &nc);
+				u8 cc[SL_TAM_PRESTAMO];
+
+				leer(NULL, argv[i + 1], cc, sizeof(cc), &nc);
+				memcpy(c, cc, sizeof(c));
 				leer_blob(argv[3], "d.pub", &dpub);
-				rc = nc != sizeof(c) ? -EINVAL :
+				/* una copia o un préstamo (sus primeros 280 bytes son iguales) */
+				rc = nc != SL_TAM_COPIA && nc != SL_TAM_PRESTAMO ? -EINVAL :
 				     sl_liberar_copia(&t, secreto, &kpub, &kpriv, &dpub, c, recibo);
 				if (rc)
 					morir("liberar", rc);
@@ -429,6 +433,72 @@ int main(int argc, char **argv)
 				fclose(f);
 				printf("copia liberada: este dispositivo ya no la abre; recibo en %s\n",
 				       argv[i + 2]);
+			} else if (!strcmp(argv[i], "-g") && i + 2 < argc) {
+				/* La llave: recoge copias o un préstamo con sus recibos. */
+				static struct sl_blob kb, db;
+				u8 recibo[SL_TAM_RECIBO];
+				size_t nrec;
+
+				leer_blob(argv[i + 1], "k.pub", &kb);
+				leer_blob(argv[i + 1], "d.pub", &db);
+				leer(NULL, argv[i + 2], recibo, sizeof(recibo), &nrec);
+				rc = sl_recoger(&t, secreto, &db, &kb, recibo, nrec);
+				if (rc)
+					morir("recoger", rc);
+				printf("recogido con su recibo\n");
+			} else if (!strcmp(argv[i], "-t") && i + 9 < argc) {
+				/* La llave: comprueba la otra llave y le vende o le presta.
+				 * -t RETO DIR_R NIVEL ATESTACIÓN LICENCIA REGLAS venta|prestamo MS SALIDA */
+				static struct sl_blob kr, dr, cr, ckr;
+				static u8 validos[16][32];
+				u8 lic[512], reglas[64], sal[SL_TAM_PRESTAMO];
+				unsigned int nivel = (unsigned int)atoi(argv[i + 3]);
+				int tipo = !strcmp(argv[i + 7], "venta") ? SL_VENTA : SL_PRESTAMO;
+				size_t nl, nr, na, ns;
+				int nvalidos = 0;
+				char dir_v[600], ruta_v[1200];
+				struct dirent *dv;
+				DIR *dd;
+
+				leer_reto(argv[i + 1], &r);
+				leer_blob(argv[i + 2], "k.pub", &kr);
+				leer_blob(argv[i + 2], "d.pub", &dr);
+				leer_blob(argv[i + 2], "d.crea", &cr);
+				leer_blob(argv[i + 2], "k.crea", &ckr);
+				leer(NULL, argv[i + 4], (u8 *)&a, sizeof(a), &na);
+				snprintf(dir_v, sizeof(dir_v), "%s/locales", argv[3]);
+				dd = opendir(dir_v);
+				while (dd && nvalidos < 16 && (dv = readdir(dd))) {
+					struct sl_aprobacion_local alv;
+
+					snprintf(ruta_v, sizeof(ruta_v), "%s/%s", dir_v, dv->d_name);
+					if (strstr(dv->d_name, ".apl") && !leer_apl(ruta_v, &alv))
+						memcpy(validos[nvalidos++], alv.pcr, 32);
+				}
+				if (dd)
+					closedir(dd);
+				datos_atestacion(r.nonce, nivel, &dr, datos);
+				rc = sl_comprobar_atestacion(&t, &r, &kr, &dr, &cr, &ckr, &fase,
+							     (const u8 (*)[32])validos, nvalidos,
+							     datos, &a);
+				if (rc)
+					morir("comprobar la atestación de la otra llave", rc);
+				leer(NULL, argv[i + 5], lic, sizeof(lic), &nl);
+				leer(NULL, argv[i + 6], reglas, sizeof(reglas), &nr);
+				if (nr < 6 || reglas[5] > nivel)
+					morir("transferir: el lanzamiento exige un nivel mayor", -EPERM);
+				leer_blob(argv[3], "d.pub", &dpub);
+				leer_blob(argv[3], "d.priv", &dpriv);
+				rc = sl_transferir(&t, secreto, &dpub, &dpriv, lic, nl, reglas, nr, &dr,
+						   tipo, strtoull(argv[i + 8], NULL, 10), sal, &ns);
+				if (rc)
+					morir(tipo == SL_VENTA ? "vender" : "prestar", rc);
+				f = fopen(argv[i + 9], "wb");
+				if (!f || fwrite(sal, 1, ns, f) != ns)
+					morir(argv[i + 9], -EIO);
+				fclose(f);
+				printf("%s: licencia para la otra llave en %s\n",
+				       tipo == SL_VENTA ? "vendida" : "prestada", argv[i + 9]);
 			} else if (!strcmp(argv[i], "-d") && i + 2 < argc) {
 				/* La llave: desempareja a B con su recibo (o «-»: sin él). */
 				static struct sl_blob kb, db;

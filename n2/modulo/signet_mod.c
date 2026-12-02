@@ -718,7 +718,7 @@ static long op_reto(struct signet_fd *f, void __user *arg)
 	for (i = 0; i < nintermedios && k < ARRAY_SIZE(der); i++)
 		der[k++] = intermedios_der[i];
 	if (k < 1 || sl_verificar_ek(&der[0], der + 1, k - 1, rf->ek_xy)) {
-		motivo(f, "la EK de B no es de un fabricante de TPM de confianza");
+		motivo(f, "la EK del otro dispositivo no es de un fabricante de TPM de confianza");
 		rc = -EKEYREJECTED;
 		goto libre;
 	}
@@ -740,7 +740,7 @@ static long op_reto(struct signet_fd *f, void __user *arg)
 	if (!rc && copy_to_user(arg, &a, sizeof(a)))
 		rc = -EFAULT;
 	if (!rc)
-		motivo(f, "EK de B comprobada; reto puesto");
+		motivo(f, "EK del otro dispositivo comprobada; reto puesto");
 libre:
 	kfree_sensitive(rf);
 	kfree(kb);
@@ -814,16 +814,19 @@ libre:
 	return rc;
 }
 
-static long op_copiar(struct signet_fd *f, void __user *arg)
+/* COPIAR, o TRANSFERIR si `transferir`: la comprobación del otro es la misma. */
+static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 {
+	struct signet_transferir ta = { 0 };
 	struct signet_copiar a;
+	size_t ncopia = SL_TAM_COPIA;
 	struct reto_firmado *rf = NULL;
 	struct sl_atestacion *at = NULL;
 	struct sl_blob *b = NULL;	/* k_pub_b, d_pub_b, d_crea_b, k_crea_b, d_pub, d_priv */
 	u8 (*validos)[32] = NULL;
 	u8 *apr = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
 	u8 clave[64], mac[32], nombre[34], datos[32];
-	struct { u8 lic[512]; u8 copia[SL_TAM_COPIA]; } *buf = NULL;
+	struct { u8 lic[512]; u8 copia[SL_TAM_PRESTAMO]; } *buf = NULL;
 	u8 *lic, *copia;
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
@@ -832,11 +835,13 @@ static long op_copiar(struct signet_fd *f, void __user *arg)
 	int nvalidos;
 	long rc;
 
-	if (copy_from_user(&a, arg, sizeof(a)))
+	if (transferir ? copy_from_user(&ta, arg, sizeof(ta)) : copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;
+	if (transferir)
+		a = ta.c;
 	if (a.reto.len != sizeof(*rf) || a.atestacion.len != sizeof(*at) ||
 	    a.licencia.len > 512 || a.reglas.len != SIGNET_TAM_REGLAS ||
-	    a.copia.cap < SL_TAM_COPIA) {
+	    a.copia.cap < (transferir ? SL_TAM_PRESTAMO : SL_TAM_COPIA)) {
 		motivo(f, "petición mal formada");
 		return -EINVAL;
 	}
@@ -901,23 +906,34 @@ static long op_copiar(struct signet_fd *f, void __user *arg)
 	}
 	/* 4. La copia, anotada en la tabla de la llave con su número de serie: la
 	 *    clave de la canción no sale del kernel ni de los TPM. */
-	rc = sl_copiar_para(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
-			    SIGNET_TAM_REGLAS, &b[1], nombre, (u8)a.nivel_b, copia);
+	if (transferir)
+		rc = sl_transferir(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
+				   SIGNET_TAM_REGLAS, &b[1], (int)ta.tipo, ta.duracion_ms,
+				   copia, &ncopia);
+	else
+		rc = sl_copiar_para(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
+				    SIGNET_TAM_REGLAS, &b[1], nombre, (u8)a.nivel_b, copia);
 	(void)et;
 	(void)clave;
 	(void)nclave;
 	tpm_cerrar(t, chip);
 	if (rc) {
-		motivo(f, "copiar la licencia: %s (0x%lx)", explicar_tpm(rc), rc);
+		motivo(f, "%s: %s", transferir ? (ta.tipo == SL_VENTA ? "vender" : "prestar") :
+		       "copiar la licencia", explicar_tpm(rc));
 		rc = -EIO;
 		goto fin;
 	}
-	rc = blob_a_usuario_bytes(&a.copia, copia, SL_TAM_COPIA);
-	if (!rc && copy_to_user(arg, &a, sizeof(a)))
+	rc = blob_a_usuario_bytes(&a.copia, copia, ncopia);
+	ta.c = a;
+	if (!rc && (transferir ? copy_to_user(arg, &ta, sizeof(ta)) : copy_to_user(arg, &a, sizeof(a))))
 		rc = -EFAULT;
 	if (!rc)
-		motivo(f, "B es un dispositivo Signet (nivel %s): licencia copiada para B",
-		       a.nivel_b == SIGNET_NIVEL_N2 ? "N2" : a.nivel_b == SIGNET_NIVEL_N1 ? "N1" : "N3");
+		motivo(f, "%s es un dispositivo Signet (nivel %s): %s",
+		       transferir ? "la otra llave" : "B",
+		       a.nivel_b == SIGNET_NIVEL_N2 ? "N2" : a.nivel_b == SIGNET_NIVEL_N1 ? "N1" : "N3",
+		       !transferir ? "licencia copiada para B" :
+		       ta.tipo == SL_VENTA ? "vendida; aquí ya no se abre" :
+		       "prestada; aquí no se abre hasta que vuelva");
 fin:
 	mutex_unlock(&global);
 libre:
@@ -942,6 +958,7 @@ static long op_liberar(struct signet_fd *f, void __user *arg)
 	long rc;
 
 	BUILD_BUG_ON(SL_TAM_COPIA != SIGNET_TAM_COPIA);
+	BUILD_BUG_ON(SL_TAM_PRESTAMO != SIGNET_TAM_PRESTAMO);
 	BUILD_BUG_ON(SL_TAM_RECIBO != SIGNET_TAM_RECIBO);
 	if (copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;
@@ -985,7 +1002,8 @@ libre:
 	return rc;
 }
 
-static long op_desemparejar(struct signet_fd *f, void __user *arg)
+/* DESEMPAREJAR, o RECOGER si `recoger` (solo los recibos, sin desemparejar). */
+static long op_desemparejar(struct signet_fd *f, void __user *arg, bool recoger)
 {
 	char cod[24];
 	struct signet_desemparejar a;
@@ -1018,15 +1036,23 @@ static long op_desemparejar(struct signet_fd *f, void __user *arg)
 		motivo(f, "no hay TPM");
 		goto fin;
 	}
-	rc = sl_desemparejar(t, secreto, &b[0], &b[1], recibos, recibos ? a.recibos.len : 0,
-			     a.sin_recibo);
+	if (recoger)
+		rc = !recibos ? -EINVAL :
+		     sl_recoger(t, secreto, &b[0], &b[1], recibos, a.recibos.len);
+	else
+		rc = sl_desemparejar(t, secreto, &b[0], &b[1], recibos,
+				     recibos ? a.recibos.len : 0, a.sin_recibo);
 	tpm_cerrar(t, chip);
 	if (rc) {
-		motivo(f, "desemparejar: %s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
+		motivo(f, "%s: %s%s", recoger ? "recoger" : "desemparejar", explicar_tpm(rc),
+		       codigo_tpm(rc, cod));
 		rc = -EPERM;
 		goto fin;
 	}
-	motivo(f, "dispositivo desemparejado%s", a.sin_recibo ? " (sin recibo)" : "");
+	if (recoger)
+		motivo(f, "recogido con su recibo (un préstamo devuelto vuelve a abrirse aquí)");
+	else
+		motivo(f, "dispositivo desemparejado%s", a.sin_recibo ? " (sin recibo)" : "");
 fin:
 	mutex_unlock(&global);
 libre:
@@ -1666,13 +1692,19 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		rc = op_atestar(f, p);
 		break;
 	case SIGNET_IOC_COPIAR:
-		rc = op_copiar(f, p);
+		rc = op_copiar(f, p, false);
+		break;
+	case SIGNET_IOC_TRANSFERIR:
+		rc = op_copiar(f, p, true);
+		break;
+	case SIGNET_IOC_RECOGER:
+		rc = op_desemparejar(f, p, true);
 		break;
 	case SIGNET_IOC_LIBERAR:
 		rc = op_liberar(f, p);
 		break;
 	case SIGNET_IOC_DESEMPAREJAR:
-		rc = op_desemparejar(f, p);
+		rc = op_desemparejar(f, p, false);
 		break;
 	case SIGNET_IOC_CONVERTIR:
 		rc = op_convertir(f, p);

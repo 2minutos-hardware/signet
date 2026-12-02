@@ -12,6 +12,7 @@ RAIZ="$(dirname "$N2")"
 D="${1:-$AQUI/salida_emparejar}"
 PL=2401
 PB=2405
+PR=2409
 AUTORIDAD="$N2/vm/claves/autoridad.pem"
 rm -rf "$D"; mkdir -p "$D"/{L,B,tpm_L,tpm_B}
 make -s -C "$AQUI" prueba_nucleo
@@ -31,7 +32,7 @@ arranque() {   # puerto estado: reinicio del TPM, la UKI medida y enter-initrd
   $N "$1" extender uki-v1
   $N "$1" extender enter-initrd
 }
-trap 'parar $PL; parar $PB' EXIT
+trap 'parar $PL; parar $PB; parar $PR' EXIT
 titulo() { echo; echo "━━━ $* ━━━"; }
 debe_fallar() { if "$@"; then echo "  ‼ ERROR: esto debería haber fallado"; exit 1; else echo "  ✓ ha fallado, como debía"; fi; }
 hsm() { sha256sum "$D/master/hsm/clave_contenido" | cut -c1-64; }
@@ -137,7 +138,83 @@ for i in 1 2 3 4 5; do
   fi
 done
 
-titulo "11. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
+titulo "11. Otra persona (R, con su propia llave) entra en juego"
+mkdir -p "$D/R" "$D/tpm_R"
+"$N2/fabricar_tpm.sh" "$D/tpm_R" >/dev/null
+arranque $PR "$D/tpm_R"; $N $PR aprovisionar "$D/R" "$D/v1.apr" >/dev/null
+$N $PR identidad "$D/R" >/dev/null
+atestar_r() {   # reto de la llave L para R, y la atestación de R
+  $N - reto "$D/R" "$D/reto_r.bin" >/dev/null
+  arranque $PR "$D/tpm_R"
+  $N $PR arrancar "$D/R" -a "$D/reto_r.bin" 1 "$D/atest_r.bin" >/dev/null
+}
+transferir() {   # tipo milisegundos salida
+  arranque $PL "$D/tpm_L"
+  $N $PL arrancar "$D/L" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+    "$D/licencia.bin" "$D/reglas.bin" "$1" "$2" "$3" | grep -v "^  ("
+}
+abre() {   # puerto dir licencia: ¿abre la licencia y es la clave del HSM?
+  arranque "$1" "$D/tpm_$(basename "$2")"
+  if $N "$1" arrancar "$2" -l "$3" "$D/reglas.bin" > "$D/a.txt" 2>&1; then
+    grep -q "$(hsm)" "$D/a.txt"
+  else
+    grep -a "desenvolver" "$D/a.txt" | sed 's/^/  /'; false
+  fi
+}
+
+titulo "12. PRÉSTAMO: no mientras quede una copia fuera"
+echo "  (B aún tiene la copia del paso 10: si Ana la prestara, sonaría en dos sitios)"
+atestar_r
+arranque $PL "$D/tpm_L"
+debe_fallar $N $PL arrancar "$D/L" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+  "$D/licencia.bin" "$D/reglas.bin" prestamo 172800000 "$D/prestamo.bin"
+echo "  B devuelve esa copia y Ana la recoge con su recibo:"
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/B" -x "$D/copia_5.bin" "$D/recibo_5.bin" >/dev/null
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -g "$D/B" "$D/recibo_5.bin" | grep -v "^  ("
+
+titulo "13. PRÉSTAMO: Ana le presta la canción a R durante dos días de uso"
+atestar_r
+transferir prestamo 172800000 "$D/prestamo.bin"
+abre $PR "$D/R" "$D/prestamo.bin" && echo "  ✓ R la abre (es la clave del HSM)"
+echo "  Mientras, Ana no puede usar su original:"
+debe_fallar abre $PL "$D/L" "$D/licencia.bin"
+abre $PR "$D/R" "$D/prestamo.bin" && echo "  ✓ tras un reinicio de R, sigue valiendo"
+
+titulo "14. R devuelve el préstamo: Ana recupera su original y R ya no lo abre"
+arranque $PR "$D/tpm_R"
+$N $PR arrancar "$D/R" -x "$D/prestamo.bin" "$D/recibo_p.bin" | grep -v "^  ("
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -g "$D/R" "$D/recibo_p.bin" | grep -v "^  ("
+abre $PL "$D/L" "$D/licencia.bin" && echo "  ✓ Ana vuelve a abrir su original"
+debe_fallar abre $PR "$D/R" "$D/prestamo.bin"
+
+titulo "15. Un préstamo caduca: con el reloj del TPM de R, que no vuelve atrás"
+atestar_r
+transferir prestamo 2000 "$D/prestamo_corto.bin"
+abre $PR "$D/R" "$D/prestamo_corto.bin" && echo "  ✓ R lo abre (préstamo de 2 s de uso)"
+sleep 3
+echo "  Tres segundos después:"
+debe_fallar abre $PR "$D/R" "$D/prestamo_corto.bin"
+arranque $PR "$D/tpm_R"
+$N $PR arrancar "$D/R" -x "$D/prestamo_corto.bin" "$D/recibo_corto.bin" >/dev/null
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -g "$D/R" "$D/recibo_corto.bin" >/dev/null && echo "  (devuelto aunque caducado: Ana lo recupera)"
+
+titulo "16. VENTA: R pasa a tener su original; Ana ya no"
+atestar_r
+transferir venta 0 "$D/vendida.bin"
+abre $PR "$D/R" "$D/vendida.bin" && echo "  ✓ R la abre: es suya"
+echo "  Ana ya no la abre:"
+debe_fallar abre $PL "$D/L" "$D/licencia.bin"
+echo "  Ni la puede vender otra vez:"
+atestar_r
+arranque $PL "$D/tpm_L"
+debe_fallar $N $PL arrancar "$D/L" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+  "$D/licencia.bin" "$D/reglas.bin" venta 0 "$D/otra.bin"
+
+titulo "17. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
 echo "  (root crea su D y su K en el TPM de verdad de B y las atestigua él mismo;"
 echo "   si colara, descifraría la copia con su D: la clave de la canción en claro)"
 arranque $PB "$D/tpm_B"

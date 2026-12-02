@@ -486,8 +486,21 @@ recibo con K) y `desemparejar` (la llave, con los recibos; sin ellos, como
 mucho 4 veces). Probado en la VM (pasos 20 y 21) y en
 `prueba_emparejar.sh`.
 
-Falta: el PIN y la identidad del dueño, el préstamo y la reventa (SPEC 13.1 y
-13.5).
+**Préstamo y reventa (SPEC 13.5):** `signet-arranque transferir` (ioctl
+`TRANSFERIR`) comprueba la llave de otro dueño como al emparejar y le vende
+(la del vendedor deja de abrirse; el comprador recibe una licencia original
+y puede volver a vender) o le presta (el original del prestamista se bloquea
+hasta que vuelva; el préstamo lleva su duración en la etiqueta OAEP, en ms
+de uso del TPM del que lo recibe). Solo si no hay copias de esa compra
+fuera. `recoger` (ioctl `RECOGER`) recibe copias o un préstamo devuelto con
+sus recibos. El reloj del TPM puede volver atrás tras un corte: el préstamo
+usa el mayor visto, y cada arranque con `safe = NO` gasta una hora (con
+swtpm no se ha podido provocar ese caso). La demo hace la reventa (pasos 22
+y 23, con una tercera VM, la llave de Luis); `prueba_emparejar.sh`, también
+el préstamo, la devolución y la caducidad.
+
+Falta: el PIN, la identidad del dueño y los registros de transferencia
+firmados con ella, la recuperación y el robo (SPEC 13.1 y 13.6).
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

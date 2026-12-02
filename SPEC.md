@@ -500,9 +500,10 @@ This section is a design for review. Attestation and pairing (13.2 and
 13.3) work in the N2 kernel module and are tested in two VMs, each with its
 own TPM (steps 18 to 21 of `n2/demo_vm.sh`), and in the TPM core with two
 swtpm devices (`n2/pruebas/prueba_emparejar.sh`). So do the pairing table,
-copy serials, released copies, receipts and unpairing (13.4). The PIN, owner
-identity `T`, lending, resale, recovery and theft are described so that they
-can be criticised before they are built.
+copy serials, released copies, receipts and unpairing (13.4), and lending
+and resale (13.5; resale is in steps 22 and 23 of the VM demo, loans in the
+core test). The PIN, owner identity `T`, recovery and theft are described so
+that they can be criticised before they are built.
 
 A purchase that only plays on one device is not ownership. The owner needs to
 play it on all their devices, keep it when a device breaks, and lend or sell
@@ -645,6 +646,26 @@ transfer cannot be replayed or duplicated from a copied state. Loans carry an
 expiry: when it passes, the borrower's key stops opening the copy and gives
 the purchase back with a release receipt. Mass transfers can be slowed down
 with a PIN and a delay between transfers.
+
+In the reference module:
+
+- **A sale** gives the buyer's key a licence of the original kind (its OAEP
+  label is the rules' own), so the buyer can pair it, lend it or sell it
+  again. The seller adds the purchase to its own released list.
+- **A loan** is `licence (256) || serial (8) || purchase (16) || duration
+  (8, ms)`, with OAEP label `hex(H(rules || serial || duration)[:16]) ||
+  0x00`, so the duration cannot be changed. The borrower cannot copy or
+  transfer it. The first time it opens it, it records in its own state when
+  it expires, using the TPM clock read through an authenticated session.
+- **The TPM clock** counts time the device is on, not calendar days, and can
+  go back after a power cut (the TPM only saves it now and then, and then
+  reports `safe = NO`). The borrower therefore never lets the loan's time go
+  backwards, and each new boot with `safe = NO` uses up one hour of the
+  loan. A normal shutdown uses up nothing.
+- **Returning a loan:** the borrower releases it (a release receipt). With
+  the receipt, the lender removes the purchase from its released list and
+  can play it again. A loan can be returned after it has expired.
+- **Transfer records** signed with `T` are not implemented yet.
 
 ### 13.6 Recovery and theft
 

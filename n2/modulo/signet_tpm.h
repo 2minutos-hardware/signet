@@ -327,6 +327,9 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 #define SL_E_LIBERADA		(-0x5312)	/* esa copia o compra ya se liberó aquí */
 #define SL_E_RECIBO		(-0x5313)	/* recibo que no vale */
 #define SL_E_COPIAS		(-0x5314)	/* aún tiene copias sin devolver */
+#define SL_E_CADUCADO		(-0x5315)	/* préstamo caducado */
+#define SL_E_PRESTADA		(-0x5316)	/* una prestada no se copia ni se transfiere */
+#define SL_MAX_PRESTAMOS	4
 
 struct sl_emparejado {
 	u8 id[8];		/* ID del dispositivo (primeros 8 bytes) */
@@ -339,13 +342,33 @@ struct sl_copia {
 	u8 serie[8];		/* número de serie de la copia */
 	u8 dispositivo[8];	/* para quién */
 };
+/*
+ * Préstamo recibido, con el reloj del TPM de este dispositivo (ms de uso). El
+ * reloj puede volver atrás tras un corte (el TPM solo lo guarda en NV de vez
+ * en cuando; entonces dice safe = NO): se usa el mayor visto, y cada arranque
+ * nuevo con safe = NO gasta una hora del préstamo, para que cortar la luz no
+ * lo alargue. Un apagado normal no gasta nada.
+ */
+#define SL_CASTIGO_REINICIO	(3600ull * 1000)
+struct sl_prestamo {
+	u8 compra[16];
+	u8 serie[8];
+	u8 caduca[8];		/* big-endian */
+	u8 visto[8];		/* mayor reloj visto */
+	u8 reset[4], restart[4];	/* último arranque visto */
+	u8 castigos;		/* horas gastadas por cortes */
+	u8 reservado[3];
+};
 struct sl_estado {
-	u8 magia[4];		/* "SGE1" */
+	u8 magia[4];		/* "SGE2" */
 	u8 nemparejados, ncopias, nliberadas, nanulaciones;
 	u8 contador[8];		/* transferencias, big-endian */
+	u8 nprestados, nrecibidos, reservado[2];
 	struct sl_emparejado emparejados[SL_MAX_EMPAREJADOS];
 	struct sl_copia copias[SL_MAX_COPIAS];	/* las que ha dado esta llave */
 	u8 liberadas[SL_MAX_LIBERADAS][8];	/* las que ya no abre este dispositivo */
+	struct sl_copia prestados[SL_MAX_PRESTAMOS];	/* lo que ha prestado */
+	struct sl_prestamo recibidos[SL_MAX_PRESTAMOS];	/* lo que le han prestado */
 	u8 mac[32];
 };
 
@@ -388,6 +411,30 @@ int sl_verificar_recibo(struct sl_tpm *t, const struct sl_blob *k_pub,
  * para la D de otro dispositivo con la etiqueta de las reglas y la serie.
  */
 #define SL_TAM_COPIA	(256 + 8 + 16)
+/* Un préstamo: como una copia y su duración (ms de uso, en la etiqueta). */
+#define SL_TAM_PRESTAMO	(SL_TAM_COPIA + 8)
+enum { SL_VENTA = 1, SL_PRESTAMO = 2 };
+/*
+ * La llave (ya comprobado el otro dispositivo, una llave de otro dueño):
+ * vende (su original deja de abrirse y el otro recibe una licencia original,
+ * 256 bytes) o presta (su original queda bloqueado hasta que vuelva; el otro
+ * recibe un préstamo de `duracion_ms` de uso). Solo si no hay copias suyas
+ * fuera: hay que recogerlas antes con sus recibos.
+ */
+int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		  const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		  const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		  const struct sl_blob *d_pub_r, int tipo, u64 duracion_ms,
+		  u8 *salida, size_t *nsalida);
+/*
+ * La llave: recoge copias (o un préstamo devuelto) con los recibos del otro
+ * dispositivo. Un préstamo devuelto le desbloquea el original.
+ */
+int sl_recoger(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+	       const struct sl_blob *d_pub_b, const struct sl_blob *k_pub_b,
+	       const u8 *recibos, size_t nrecibos);
+/* Reloj del TPM (ms de uso), resetCount, restartCount y safe, autenticados. */
+int sl_reloj(struct sl_tpm *t, u64 *ms, u32 *reset, u32 *restart, int *seguro);
 /* La llave: (ya comprobado el dispositivo) lo anota y le copia la licencia. */
 int sl_copiar_para(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		   const struct sl_blob *d_pub, const struct sl_blob *d_priv,

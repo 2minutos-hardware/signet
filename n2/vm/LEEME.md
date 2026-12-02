@@ -68,7 +68,10 @@ Empieza desde cero, con firmware y TPM nuevos, y hace unos veinte arranques
    `compartido_b/`): la llave comprueba que es Signet de verdad y le copia la
    compra, que suena con la marca del segundo; luego el segundo la devuelve
    (ya no la abre, ni restaurando el archivo) y la llave lo desempareja con
-   su recibo.
+   su recibo;
+11. **revende la canción** a la llave de otra persona (una tercera VM, en
+   `compartido_r/`): el comprador la reproduce con su marca y la vendedora ya
+   no puede.
 
 La misma demo corre en GitHub Actions (`.github/workflows/n2-vm.yml`), en un
 contenedor de Ubuntu 26.10 con KVM, en cada cambio de `n2/` y cada lunes.

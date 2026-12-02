@@ -19,6 +19,7 @@
 #define CC_POLICY_NV		0x00000149
 #define CC_NV_READ		0x0000014E
 #define CC_NV_WRITE		0x00000137
+#define CC_READ_CLOCK		0x00000181
 #define CC_CREATE		0x00000153
 #define CC_LOAD			0x00000157
 #define CC_RSA_DECRYPT		0x00000159
@@ -963,7 +964,11 @@ const char *sl_explicar(int rc)
 	case SL_E_RECIBO:
 		return "el recibo no vale (no es de ese dispositivo o no es de esa copia)";
 	case SL_E_COPIAS:
-		return "ese dispositivo aún tiene copias: hacen falta sus recibos";
+		return "hay copias fuera: hacen falta sus recibos";
+	case SL_E_CADUCADO:
+		return "el préstamo ha caducado: hay que devolverlo";
+	case SL_E_PRESTADA:
+		return "una compra prestada no se copia ni se transfiere";
 	}
 	return NULL;
 }
@@ -1635,9 +1640,10 @@ int sl_estado_leer(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	if (nv_estado_es(t, secreto, (u8 *)e, 0))
 		return SL_E_ESTADO;
 	mac_estado(t, secreto, e, mac);
-	if (memcmp(e->magia, "SGE1", 4) || distintos(mac, e->mac, 32) ||
+	if (memcmp(e->magia, "SGE2", 4) || distintos(mac, e->mac, 32) ||
 	    e->nemparejados > SL_MAX_EMPAREJADOS || e->ncopias > SL_MAX_COPIAS ||
-	    e->nliberadas > SL_MAX_LIBERADAS)
+	    e->nliberadas > SL_MAX_LIBERADAS || e->nprestados > SL_MAX_PRESTAMOS ||
+	    e->nrecibidos > SL_MAX_PRESTAMOS)
 		return SL_E_ESTADO;
 	return 0;
 }
@@ -1899,7 +1905,7 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
 
 		BUILD_BUG_ON_SL(sizeof(struct sl_estado) > SL_TAM_CERTS);
 		memset(e, 0, sizeof(*e));
-		memcpy(e->magia, "SGE1", 4);
+		memcpy(e->magia, "SGE2", 4);
 		rc = sl_estado_escribir(t, secreto, e);
 	}
 	if (!rc)
@@ -2926,6 +2932,8 @@ int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,
 }
 
 /* -- Operaciones de propiedad (SPEC 13.3 y 13.4) ----------------------------- */
+static void etiqueta_prestamo(const u8 *reglas, size_t n, const u8 serie[8],
+			      const u8 duracion[8], u8 etiqueta[33]);
 static struct sl_estado *estado_de(struct sl_tpm *t)
 {
 	/* t->certs ya no hace falta cuando se usa el estado: la EK se comprueba
@@ -2986,7 +2994,7 @@ int sl_abrir_licencia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	u8 et[SL_TAM_ETIQUETA], compra[16];
 	int rc;
 
-	if (nlicencia != 256 && nlicencia != SL_TAM_COPIA)
+	if (nlicencia != 256 && nlicencia != SL_TAM_COPIA && nlicencia != SL_TAM_PRESTAMO)
 		return -EINVAL;
 	rc = sl_primaria(t);
 	sl_soltar(t);
@@ -2994,7 +3002,57 @@ int sl_abrir_licencia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		rc = sl_estado_leer(t, secreto, e);
 	if (rc)
 		return rc;
-	if (nlicencia == SL_TAM_COPIA) {
+	if (nlicencia == SL_TAM_PRESTAMO) {
+		/* Un préstamo: la primera vez se apunta hasta cuándo vale, con el
+		 * reloj de este TPM; las siguientes se comprueba. */
+		struct sl_prestamo *x;
+		u64 ahora, visto, caduca, dur = 0;
+		u32 reset, restart;
+		int i, seguro;
+
+		if (sl_estado_liberada(e, licencia + 256))
+			return SL_E_LIBERADA;
+		for (i = 0; i < 8; i++)
+			dur = dur << 8 | licencia[SL_TAM_COPIA + i];
+		rc = sl_reloj(t, &ahora, &reset, &restart, &seguro);
+		if (rc)
+			return rc;
+		for (i = 0; i < e->nrecibidos; i++)
+			if (!memcmp(e->recibidos[i].serie, licencia + 256, 8))
+				break;
+		x = &e->recibidos[i];
+		if (i == e->nrecibidos) {
+			if (e->nrecibidos >= SL_MAX_PRESTAMOS)
+				return SL_E_LLENO;
+			memcpy(x->compra, licencia + 264, 16);
+			memcpy(x->serie, licencia + 256, 8);
+			a_be64(x->caduca, ahora + dur);
+			a_be64(x->visto, ahora);
+			p32(x->reset, reset);
+			p32(x->restart, restart);
+			e->nrecibidos++;
+		}
+		/* Un arranque nuevo en el que el reloj puede haber vuelto atrás
+		 * (safe = NO) gasta una hora; el tiempo visto no vuelve atrás. */
+		if (g32(x->reset) != reset || g32(x->restart) != restart) {
+			if (!seguro && x->castigos < 255)
+				x->castigos++;
+			p32(x->reset, reset);
+			p32(x->restart, restart);
+		}
+		visto = (u64)g32(x->visto) << 32 | g32(x->visto + 4);
+		if (ahora > visto) {
+			a_be64(x->visto, ahora);
+			visto = ahora;
+		}
+		caduca = (u64)g32(x->caduca) << 32 | g32(x->caduca + 4);
+		rc = sl_estado_escribir(t, secreto, e);
+		if (rc)
+			return rc;
+		if (visto + (u64)x->castigos * SL_CASTIGO_REINICIO >= caduca)
+			return SL_E_CADUCADO;
+		etiqueta_prestamo(reglas, nreglas, licencia + 256, licencia + SL_TAM_COPIA, et);
+	} else if (nlicencia == SL_TAM_COPIA) {
 		/* Una copia: con su serie en la etiqueta, y si no se liberó aquí. */
 		if (sl_estado_liberada(e, licencia + 256))
 			return SL_E_LIBERADA;
@@ -3016,7 +3074,7 @@ int sl_liberar_copia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 {
 	struct sl_estado *e = estado_de(t);
 	u8 id[8];
-	int rc;
+	int rc, i;
 
 	if (sl_id_binario(d_pub, id))
 		return -EINVAL;
@@ -3024,6 +3082,13 @@ int sl_liberar_copia(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	sl_soltar(t);
 	if (!rc)
 		rc = sl_estado_leer(t, secreto, e);
+	/* Si es un préstamo recibido, deja de estar en la lista de préstamos. */
+	for (i = 0; !rc && i < e->nrecibidos; i++)
+		if (!memcmp(e->recibidos[i].serie, copia + 256, 8)) {
+			e->recibidos[i] = e->recibidos[--e->nrecibidos];
+			memset(&e->recibidos[e->nrecibidos], 0, sizeof(e->recibidos[0]));
+			break;
+		}
 	/* Primero se anota (ya no se abre más) y después se firma el recibo. */
 	if (!rc)
 		rc = sl_estado_liberar(e, copia + 256);
@@ -3072,4 +3137,186 @@ int sl_desemparejar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	if (!rc)
 		rc = sl_estado_escribir(t, secreto, e);
 	return rc;
+}
+
+/* -- Préstamo y venta (SPEC 13.5) ---------------------------------------------- */
+int sl_reloj(struct sl_tpm *t, u64 *ms, u32 *reset, u32 *restart, int *seguro)
+{
+	struct orden o = { .cc = CC_READ_CLOCK, .auth = AUTH_SESION, .atributos = SA_AUDITAR };
+	struct sesion ses;
+	struct lec l;
+	int rc;
+
+	rc = sesion_para_leer(t, &ses);
+	if (rc)
+		return rc;
+	o.ses = &ses;
+	rc = ejecutar(t, &o);
+	if (rc) {
+		sl_vaciar(t, ses.handle);
+		return rc;
+	}
+	/* TPMS_TIME_INFO: time (u64) y clockInfo.clock (u64): el que no vuelve atrás. */
+	l = (struct lec){ o.rparams, o.nrparams, 0, 0 };
+	l32(&l);
+	l32(&l);
+	*ms = (u64)l32(&l) << 32;
+	*ms |= l32(&l);
+	*reset = l32(&l);
+	*restart = l32(&l);
+	*seguro = l8(&l);
+	return l.mal ? -EPROTO : 0;
+}
+
+/* Etiqueta de un préstamo: la de las reglas, su serie y su duración. */
+static void etiqueta_prestamo(const u8 *reglas, size_t n, const u8 serie[8],
+			      const u8 duracion[8], u8 etiqueta[33])
+{
+	u8 sd[16];
+
+	memcpy(sd, serie, 8);
+	memcpy(sd + 8, duracion, 8);
+	/* H(reglas || serie || duración): misma forma que la de una copia. */
+	{
+		static const char hex[] = "0123456789abcdef";
+		u8 b[64 + 16], h[32];
+		int i;
+
+		if (n > 64)
+			n = 64;
+		memcpy(b, reglas, n);
+		memcpy(b + n, sd, 16);
+		sl_sha256(b, n + 16, h);
+		for (i = 0; i < 16; i++) {
+			etiqueta[2 * i] = (u8)hex[h[i] >> 4];
+			etiqueta[2 * i + 1] = (u8)hex[h[i] & 15];
+		}
+		etiqueta[32] = 0;
+	}
+}
+
+int sl_transferir(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		  const struct sl_blob *d_pub, const struct sl_blob *d_priv,
+		  const u8 *licencia, size_t nlicencia, const u8 *reglas, size_t nreglas,
+		  const struct sl_blob *d_pub_r, int tipo, u64 duracion_ms,
+		  u8 *salida, size_t *nsalida)
+{
+	struct sl_estado *e = estado_de(t);
+	u8 compra[16], serie[8], id_r[8], dur[8], et[SL_TAM_ETIQUETA], et_r[33], clave[64];
+	size_t nclave = 0;
+	u64 c;
+	int rc, i;
+
+	if (nlicencia != 256)
+		return SL_E_PRESTADA;	/* solo se transfiere una original */
+	if ((tipo != SL_VENTA && tipo != SL_PRESTAMO) || sl_id_binario(d_pub_r, id_r))
+		return -EINVAL;
+	sl_id_compra(licencia, nlicencia, compra);
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	if (sl_estado_liberada(e, compra))
+		return SL_E_LIBERADA;
+	/* Ninguna copia suya fuera: si no, seguiría sonando en otro sitio. */
+	for (i = 0; i < e->ncopias; i++)
+		if (!memcmp(e->copias[i].compra, compra, 16))
+			return SL_E_COPIAS;
+	rc = sl_aleatorio(serie, 8);
+	if (!rc && tipo == SL_PRESTAMO) {
+		if (e->nprestados >= SL_MAX_PRESTAMOS)
+			return SL_E_LLENO;
+		memcpy(e->prestados[e->nprestados].compra, compra, 16);
+		memcpy(e->prestados[e->nprestados].serie, serie, 8);
+		memcpy(e->prestados[e->nprestados].dispositivo, id_r, 8);
+		e->nprestados++;
+	}
+	/* Su original deja de abrirse aquí (en un préstamo, hasta que vuelva). */
+	if (!rc)
+		rc = sl_estado_liberar(e, compra);
+	if (rc)
+		return rc;
+	c = (u64)g32(e->contador) << 32 | g32(e->contador + 4);
+	a_be64(e->contador, c + 1);
+	a_be64(dur, duracion_ms);
+	sl_etiqueta_reglas(reglas, nreglas, et);
+	if (tipo == SL_VENTA)
+		memcpy(et_r, et, sizeof(et_r));	/* para el otro, es su original */
+	else
+		etiqueta_prestamo(reglas, nreglas, serie, dur, et_r);
+	rc = sl_desenvolver(t, secreto, d_pub, d_priv, licencia, nlicencia, et, sizeof(et),
+			    clave, sizeof(clave), &nclave);
+	if (!rc)
+		rc = sl_reenvolver(t, clave, nclave, d_pub_r, et_r, sizeof(et_r), salida);
+	sl_borrar(clave, sizeof(clave));
+	if (!rc)
+		rc = sl_estado_escribir(t, secreto, e);
+	if (rc)
+		return rc;
+	if (tipo == SL_VENTA) {
+		*nsalida = 256;
+	} else {
+		memcpy(salida + 256, serie, 8);
+		memcpy(salida + 264, compra, 16);
+		memcpy(salida + SL_TAM_COPIA, dur, 8);
+		*nsalida = SL_TAM_PRESTAMO;
+	}
+	return 0;
+}
+
+int sl_recoger(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+	       const struct sl_blob *d_pub_b, const struct sl_blob *k_pub_b,
+	       const u8 *recibos, size_t nrecibos)
+{
+	struct sl_estado *e = estado_de(t);
+	struct sl_emparejado *x;
+	u8 id[8], nombre_k[34];
+	size_t p;
+	int rc, i, k;
+
+	if (sl_id_binario(d_pub_b, id) || sl_nombre_de_publica(k_pub_b, nombre_k))
+		return -EINVAL;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	x = sl_estado_buscar(e, id);
+	for (p = 0; p + SL_TAM_RECIBO <= nrecibos; p += SL_TAM_RECIBO) {
+		const u8 *r = recibos + p;
+
+		if (memcmp(r + 28, id, 8))
+			return SL_E_RECIBO;
+		/* ¿Un préstamo que vuelve? Su K no está en la tabla (es de otro
+		 * dueño): vale la que manda, con la firma comprobada. */
+		for (k = 0; k < e->nprestados; k++)
+			if (!memcmp(e->prestados[k].serie, r + 20, 8) &&
+			    !memcmp(e->prestados[k].dispositivo, id, 8))
+				break;
+		if (k < e->nprestados) {
+			rc = sl_verificar_recibo(t, k_pub_b, nombre_k, r);
+			if (rc)
+				return rc;
+			/* El original vuelve a abrirse aquí. */
+			for (i = 0; i < e->nliberadas; i++)
+				if (!memcmp(e->liberadas[i], e->prestados[k].compra, 8)) {
+					memcpy(e->liberadas[i], e->liberadas[--e->nliberadas], 8);
+					memset(e->liberadas[e->nliberadas], 0, 8);
+					break;
+				}
+			e->prestados[k] = e->prestados[--e->nprestados];
+			memset(&e->prestados[e->nprestados], 0, sizeof(e->prestados[0]));
+			continue;
+		}
+		if (!x)
+			return SL_E_RECIBO;
+		rc = sl_verificar_recibo(t, k_pub_b, x->nombre_k, r) ?:
+		     sl_estado_quitar_copia(e, r + 20, id);
+		if (rc)
+			return rc;
+	}
+	return sl_estado_escribir(t, secreto, e);
 }

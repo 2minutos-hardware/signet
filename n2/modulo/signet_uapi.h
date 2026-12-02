@@ -173,6 +173,25 @@ struct signet_desemparejar {
 	__u32 relleno;
 };
 #define SIGNET_IOC_DESEMPAREJAR	_IOW('S', 18, struct signet_desemparejar)
+
+/*
+ * La llave (con S): comprueba la llave de otro dueño (como COPIAR) y le vende
+ * (tipo 1: su original deja de abrirse aquí; el otro recibe una licencia
+ * original de 256 bytes) o le presta (tipo 2: el original se bloquea hasta que
+ * vuelva; el otro recibe un préstamo de duracion_ms de uso, 288 bytes). Solo
+ * si no hay copias de esa compra fuera. La licencia sale en c.copia.
+ */
+#define SIGNET_TAM_PRESTAMO	288
+struct signet_transferir {
+	struct signet_copiar c;
+	__u32 tipo;
+	__u32 relleno2;
+	__u64 duracion_ms;
+};
+#define SIGNET_IOC_TRANSFERIR	_IOWR('S', 19, struct signet_transferir)
+
+/* La llave (con S): recoge copias, o un préstamo devuelto, con sus recibos. */
+#define SIGNET_IOC_RECOGER	_IOW('S', 20, struct signet_desemparejar)
 #define SIGNET_IOC_CONVERTIR	_IOWR('S', 7, struct signet_convertir)
 #define SIGNET_IOC_REVOCAR	_IOW('S', 8, struct signet_revocar)
 

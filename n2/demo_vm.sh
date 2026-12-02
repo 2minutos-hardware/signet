@@ -29,9 +29,17 @@ vm() {
   cp "$VM/tareas/$tarea" "$C/tarea.sh"
   python3 "$VM/consola.py" "$@" 2>&1 | filtrar
 }
+# R, la llave de otra persona (Luis), para la reventa; igual que B.
+vm_r() {
+  local tarea="$1"; shift
+  cp "$VM/tareas/$tarea" "$CR/tarea.sh"
+  python3 "$VM/consola.py" --tpm tpm_r --compartido "$CR" --vars OVMF_VARS_r.fd \
+    --uki "$U/uki_v2.efi" "$@" 2>&1 | sed 's/signet-vm: arranque listo/signet-vm: [R] arranque listo/' | filtrar
+}
 # B, el segundo dispositivo (emparejamiento): su TPM, su carpeta compartida y
 # una copia del firmware (con la MOK ya registrada); arranca con la UKI v2.
 CB="$VM/compartido_b"
+CR="$VM/compartido_r"
 vm_b() {
   local tarea="$1"; shift
   cp "$VM/tareas/$tarea" "$CB/tarea.sh"
@@ -191,5 +199,33 @@ cp "$CB/recibo.bin" "$C/emparejar/"
 
 titulo "21. La llave desempareja a B con su recibo"
 vm desemparejar.sh
+
+titulo "22. REVENTA: Ana vende la canción a Luis, que tiene su propia llave (R)"
+rm -rf "$CR" "$VM/estado/tpm_r" "$VM/estado/OVMF_VARS_r.fd"
+mkdir -p "$CR" "$C/emparejar/R"
+cp -r "$C/aprobaciones" "$CR/"
+cp "$C/cancion.signet" "$C/firma.pub" "$CR/"
+cp "$VM/estado/OVMF_VARS.fd" "$VM/estado/OVMF_VARS_r.fd"
+touch "$CR/aprovisionar"
+echo "  La llave de Luis se aprovisiona y da su identidad:"
+vm_r identidad.sh
+$S n2-dispositivo "$CR/dispositivo" --nombre "Luis (R)"
+for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CR/dispositivo/$f" "$C/emparejar/R/"; done
+echo
+echo "  La llave de Ana le pone un reto:"
+vm reto_r.sh
+cp "$C/emparejar/reto_r.bin" "$CR/reto.bin"
+echo
+echo "  La llave de Luis lo resuelve y atestigua sus claves:"
+vm_r atestar.sh
+cp "$CR/atestacion.bin" "$C/emparejar/atestacion_r.bin"
+echo
+echo "  La llave de Ana se la vende:"
+vm vender.sh
+cp "$C/emparejar/licencia_r.bin" "$CR/"
+
+titulo "23. Luis la reproduce con su licencia; lo que suena lleva su marca"
+vm_r reproducir_vendida.sh
+$S detectar "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" | tail -3
 
 titulo "Fin"
