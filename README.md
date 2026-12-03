@@ -41,8 +41,11 @@ TEE. No level asks the listener to buy a chip.
 
 ## How it works
 
-- **One encryption, many licences.** Audio frames are encrypted with AES-256-GCM
-  under a song key. A licence is that key wrapped with RSA-OAEP for one
+- **One encryption, many licences.** Audio is lossless FLAC (the demo song
+  takes 19 % of its uncompressed size). Each FLAC frame keeps its header in
+  the clear, authenticated, and the rest is encrypted with AES-256-GCM under
+  a song key; the kernel module and the trusted application decode it inside
+  with their own integer-only FLAC decoder. A licence is that key wrapped with RSA-OAEP for one
   device's public key. The release rules (minimum security level, Bluetooth,
   resale…) are bound to the licence through the OAEP label: change the rules
   and the licence no longer opens.
@@ -103,7 +106,8 @@ Shown in the demos:
 - The song plays only on the device it was sold to.
 - These attacks fail:
   - copying the file or the device key to another machine;
-  - a modified byte or audio frame;
+  - a modified byte or audio frame, including a frame's clear FLAC header;
+  - passing a FLAC release off as uncompressed audio;
   - downgraded rules;
   - a modified kernel module or trusted application;
   - an unsigned boot image, or one the authority didn't approve;

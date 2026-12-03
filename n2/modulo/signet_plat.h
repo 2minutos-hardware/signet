@@ -29,6 +29,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int16_t s16;
 typedef int32_t s32;
+typedef int64_t s64;
 #endif
 
 /* Para que funciones con búferes grandes no se metan en otras (pila del kernel). */

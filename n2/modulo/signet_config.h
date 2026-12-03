@@ -50,6 +50,11 @@ static inline void signet_pcrs_fijos(struct sl_pcrs *p)
 /* Reglas binarias (24 bytes), ligadas a la licencia por la etiqueta OAEP. */
 #define SIGNET_TAM_REGLAS	24
 #define SIGNET_REGLAS_MAGIA	"SGR1"
+/* Indicadores (byte 6): transferible, Bluetooth y códec FLAC (si no, PCM). */
+#define SIGNET_REGLAS_TRANSFERIBLE	0x01
+#define SIGNET_REGLAS_BLUETOOTH		0x02
+#define SIGNET_REGLAS_FLAC		0x04
+#define SIGNET_REGLAS_INDICADORES	0x07
 #define SIGNET_NIVEL_N3		0
 #define SIGNET_NIVEL_N2		1
 #define SIGNET_NIVEL_N1		2

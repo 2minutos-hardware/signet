@@ -1,7 +1,7 @@
 # signet.ko. Uso: make [KDIR=/ruta/al/kernel]
 ifneq ($(KERNELRELEASE),)
 obj-m := signet.o
-signet-y := signet_mod.o signet_plat_kernel.o signet_tpm.o signet_marca.o signet_id.o signet_registro.o signet_uki.o
+signet-y := signet_mod.o signet_plat_kernel.o signet_tpm.o signet_marca.o signet_id.o signet_registro.o signet_uki.o signet_flac.o
 else
 KDIR ?= /lib/modules/$(shell uname -r)/build
 # Clave de la autoridad que firma los estados de arranque (la distribución).

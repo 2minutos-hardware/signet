@@ -386,7 +386,8 @@ Corrección, en el diseño y no solo en la VM:
 7. ~~Generador de números aleatorios de OP-TEE en QEMU~~: hecho (véase
    `n1/LEEME.md`). OP-TEE se sembraba con el reloj del arranque; ahora, con
    RNDRRS.
-8. FLAC con cifrado selectivo; llave personal y emparejamiento.
+8. ~~FLAC con cifrado selectivo~~: hecho (véase «FLAC» más abajo). ~~Llave
+   personal y emparejamiento~~: hecho (SPEC §13).
 
 ## Actualizaciones de dbx: volver a sellar sin perder las compras
 
@@ -523,6 +524,44 @@ emparejar ni transferir). Probado en `prueba_emparejar.sh` (pasos 18 y 19).
 
 Falta: que las llaves apliquen las revocaciones de la tienda (necesitan una
 clave de la tienda en la que confíe el módulo).
+
+## FLAC
+
+El audio va en FLAC sin pérdidas: la canción de prueba ocupa el 19 % del PCM
+(0,39 MB frente a 2,1 MB). Cada trama del `.signet` es una trama FLAC entera
+(4410 muestras por canal):
+
+```
+nonce (12) | h (1) | cabecera FLAC (h bytes, en claro) | resto cifrado | etiqueta (16)
+AAD = índice de la trama (u32) || cabecera FLAC
+```
+
+La cabecera en claro (tamaño de bloque, frecuencia, canales, número de
+trama) deja ver la estructura sin dar el audio, como las «subsamples» de CENC;
+va autenticada, así que cambiarla hace fallar la trama. El códec va en las
+reglas SGR1 (bit 2 de los indicadores): hacer pasar un FLAC por PCM cambia la
+etiqueta OAEP y la licencia no se abre.
+
+**Por qué un decodificador propio.** Descomprimir fuera del kernel (N2) o del
+TEE (N1) sería sacar el audio en claro. `n2/modulo/signet_flac.c` es un
+decodificador FLAC de 16 bits de unas 300 líneas: solo aritmética entera, sin
+memoria dinámica (el espacio de trabajo, canales × muestras enteros de 32
+bits, lo da quien llama), y sin depender del kernel, así que el mismo archivo
+se compila en `signet.ko`, en la TA de OP-TEE y en espacio de usuario para
+probarlo. Admite todo FLAC de 16 bits: subtramas constantes, literales, de
+predictor fijo y LPC; residuo Rice y Rice2 con escapes; bits desperdiciados;
+los tres modos estéreo; y comprueba los CRC-8 y CRC-16. Una trama maliciosa
+no puede desbordar nada: los acumuladores se calculan en 64 bits y lo que se
+sale de 16 bits se rechaza.
+
+**Pruebas** (`n2/pruebas/prueba_flac.py`, en Actions): 792 codificaciones con
+libFLAC (los 9 niveles, mono, estéreo y 4 canales, cuatro frecuencias, varios
+tamaños de bloque y señales que fuerzan cada tipo de subtrama) salen idénticas
+muestra a muestra; unas 3500 tramas dañadas, cortadas o de basura se rechazan sin
+errores de memoria (ASan y UBSan); y 1,4 millones de entradas de libFuzzer no
+lo han roto. En las demos, lo que sale por los altavoces de la VM N2 y por el
+DAC seguro de N1 se compara con el original (`detectar --original`): SNR de
+unos 43 dB, que es la marca de agua. El reproductor N3 decodifica con libFLAC.
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

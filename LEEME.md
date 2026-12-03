@@ -83,8 +83,9 @@ Del reproductor N3 de esta fase (resueltas en los niveles siguientes):
 
 Del proyecto en general (todavía pendientes en todos los niveles):
 
-- Audio **PCM**, no FLAC ni Opus, y cifrado de la trama completa en vez de
-  cifrado selectivo dentro del códec.
+- FLAC sin pérdidas con cifrado selectivo (la cabecera de cada trama en
+  claro y autenticada, el resto cifrado), decodificado dentro del kernel (N2)
+  y del TEE (N1) con un decodificador propio. Sin códec con pérdidas (Opus).
 - Sin **atestación**: la tienda confía en la clave pública que le dan, sin
   comprobar que viene de un TPM o un TEE auténtico.
 - Sin **llave personal**, emparejamiento de varios dispositivos, transferencia

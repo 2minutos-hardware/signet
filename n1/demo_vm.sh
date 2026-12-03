@@ -52,7 +52,7 @@ segura 12
 
 titulo "4. Lo que salió por el DAC lleva la marca del dispositivo"
 python3 "$VM/dac.py" "$C/uart_segura.log" "$C/altavoces.wav"
-$S detectar "$C/altavoces.wav" --dispositivos "$C/dispositivo"
+$S detectar "$C/altavoces.wav" --dispositivos "$C/dispositivo" --original "$C/original.wav"
 echo "  Control, la canción original:"
 $S detectar "$C/original.wav" --dispositivos "$C/dispositivo" | tail -1
 

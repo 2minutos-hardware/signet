@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 
+import numpy as np
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -81,7 +82,14 @@ def cmd_masterizar(a):
     pista, fr = audio.leer_wav(a.wav)
     clave = os.urandom(32)
     canales = pista.shape[1]
-    tramas = formato.cifrar_tramas(audio.a_pcm(pista), MUESTRAS_POR_TRAMA * canales * 2, clave)
+    pcm = audio.a_pcm(pista)
+    if a.codec == "flac":
+        from . import flac
+        x = np.frombuffer(pcm, dtype="<i2").reshape(-1, canales)
+        _, tramas_flac = flac.codificar(x, fr, MUESTRAS_POR_TRAMA, 8)
+        tramas = formato.cifrar_tramas_flac(tramas_flac, clave)
+    else:
+        tramas = formato.cifrar_tramas(pcm, MUESTRAS_POR_TRAMA * canales * 2, clave)
     os.makedirs(os.path.join(a.salida, "hsm"), exist_ok=True)
     with open(os.path.join(a.salida, "hsm", "clave_contenido"), "wb") as f:
         f.write(clave)
@@ -89,13 +97,15 @@ def cmd_masterizar(a):
         for t in tramas:
             f.write(struct.pack(">I", len(t)) + t)
     _guardar_json(os.path.join(a.salida, "master.json"), {
-        "audio": {"codec": "pcm_s16le", "frecuencia": fr, "canales": canales,
+        "audio": {"codec": a.codec, "frecuencia": fr, "canales": canales,
                   "muestras_por_trama": MUESTRAS_POR_TRAMA, "muestras": len(pista)},
         "metadatos": {"titulo": a.titulo, "artista": a.artista},
         "reglas": {"nivel_minimo": a.nivel_minimo, "transferible": False,
                    "bluetooth": True},
     })
-    print(f"Máster cifrado: {len(tramas)} tramas. La clave queda solo en {a.salida}/hsm/")
+    tam = sum(len(t) for t in tramas)
+    print(f"Máster cifrado ({a.codec}): {len(tramas)} tramas, {tam / 1e6:.2f} MB "
+          f"({100 * tam / len(pcm):.0f} % del PCM). La clave queda solo en {a.salida}/hsm/")
 
 
 def _tramas_master(dir_master):
@@ -259,10 +269,10 @@ def cmd_reproducir(a):
     print("  ✓ el TPM ha liberado la clave (sistema en estado correcto)")
 
     try:
-        pcm = formato.descifrar_tramas(tramas, clave)
+        x = formato.descifrar_audio(cab, tramas, clave)
     except Exception:
         _fallo("una trama de audio no supera la verificación de integridad")
-    pista = audio.de_pcm(pcm, cab["audio"]["canales"])
+    pista = x.astype(np.float64) / 32768.0
     pista = marca.incrustar(pista, disp["id"])
     print(f"  ✓ audio descifrado y marcado con el ID {disp['id']} "
           f"({len(pista) / cab['audio']['frecuencia']:.1f} s)")
@@ -333,6 +343,32 @@ def cmd_detectar(a):
         print(f"Conclusión: la grabación salió del dispositivo '{mejor[1]['nombre']}' ({mejor[1]['id']}).")
     else:
         print("Conclusión: ninguna marca conocida.")
+    if a.original:
+        # La marca dice que salió de un dispositivo; esto, que lo que sonó es
+        # la canción (y no, por ejemplo, un FLAC mal decodificado con la marca encima).
+        orig, _ = audio.leer_wav(a.original)
+        snr = _snr_alineado(pista, orig, fr)
+        print(f"Comparada con el original: SNR = {snr:.1f} dB "
+              + ("(es la canción, con la marca)" if snr > 20 else "‼ NO ES LA CANCIÓN"))
+
+
+def _snr_alineado(pista, orig, fr):
+    """SNR de `pista` respecto a `orig`, tras alinearlas (correlación por FFT,
+    hasta 2 s de desfase en cualquier sentido)."""
+    x, y = orig[:, 0], pista[:, 0]
+    n = 1 << int(np.ceil(np.log2(len(x) + len(y))))
+    c = np.fft.irfft(np.fft.rfft(y, n) * np.conj(np.fft.rfft(x, n)), n)
+    c = np.concatenate([c[n - 2 * fr:], c[:2 * fr]])   # desfases de -2 s a +2 s
+    d = int(np.argmax(c)) - 2 * fr
+    if d >= 0:
+        o, p = orig, pista[d:]
+    else:
+        o, p = orig[-d:], pista
+    m = min(len(o), len(p))
+    if m < len(orig) // 2:
+        return -99.0
+    o, p = o[:m], p[:m, :orig.shape[1]]
+    return float(10 * np.log10(np.sum(o ** 2) / max(np.sum((o - p) ** 2), 1e-12)))
 
 
 def cmd_pcr(a):
@@ -549,6 +585,8 @@ def main():
     x.add_argument("--titulo", default="Canción de prueba")
     x.add_argument("--artista", default="Artista de prueba")
     x.add_argument("--nivel-minimo", default="N3", choices=list(ORDEN_NIVELES))
+    x.add_argument("--codec", default="flac", choices=list(formato.CODECS),
+                   help="flac (sin pérdidas, cifrado selectivo; por defecto) o pcm_s16le")
     x.set_defaults(f=cmd_masterizar)
 
     x = s.add_parser("vender"); x.add_argument("master")
@@ -604,7 +642,9 @@ def main():
     x.set_defaults(f=cmd_grabar)
 
     x = s.add_parser("detectar"); x.add_argument("wav")
-    x.add_argument("--dispositivos", nargs="+", required=True); x.set_defaults(f=cmd_detectar)
+    x.add_argument("--dispositivos", nargs="+", required=True)
+    x.add_argument("--original", help="WAV original: comprueba además que lo que sonó es la canción")
+    x.set_defaults(f=cmd_detectar)
 
     x = s.add_parser("pcr"); x.add_argument("accion", choices=["alterar", "restaurar"])
     x.add_argument("--dispositivo", required=True); x.add_argument("--indice", type=int, default=23)

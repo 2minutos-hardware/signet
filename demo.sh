@@ -31,7 +31,8 @@ arrancar_swtpm() {  # puerto
     --server type=tcp,port="$1" --ctrl type=tcp,port=$(($1 + 1)) \
     --flags not-need-init,startup-clear --daemon --pid file="$D/swtpm_$1/pid"
 }
-parar() {
+parar() {   # por el canal de control (el perfil de AppArmor de swtpm puede no aceptar señales)
+  for p in 2321 2331; do swtpm_ioctl --tcp 127.0.0.1:$((p + 1)) -s 2>/dev/null || true; done
   for p in "$D"/swtpm_*/pid; do [[ -f "$p" ]] && kill "$(cat "$p")" 2>/dev/null || true; done
 }
 trap parar EXIT
@@ -59,6 +60,7 @@ $S inspeccionar "$D/cancion_ana.signet"
 titulo "4. Ana la reproduce en su dispositivo"
 $S reproducir "$D/cancion_ana.signet" --dispositivo "$D/dispositivo_A" \
   --confianza "$D/discografica/firma.pub" -o "$D/suena_en_A.wav"
+$S detectar "$D/suena_en_A.wav" --dispositivos "$D/dispositivo_A" --original "$D/original.wav" | tail -1
 
 titulo "5. ATAQUE: Bruno copia el archivo de Ana a su dispositivo"
 debe_fallar $S reproducir "$D/cancion_ana.signet" --dispositivo "$D/dispositivo_B" \

@@ -72,12 +72,18 @@ $S masterizar "$C/original.wav" -o "$C/master" --titulo "Estreno exclusivo" \
   --artista "Grupo Demo" --nivel-minimo N2
 $S vender "$C/master" --discografica "$C/discografica" \
   --publica "$C/dispositivo/publica.pem" -o "$C/cancion.signet"
+echo "  La misma canción sin comprimir (PCM), para comparar y probar ese camino del módulo:"
+$S masterizar "$C/original.wav" -o "$C/master_pcm" --titulo "Estreno exclusivo (PCM)" \
+  --artista "Grupo Demo" --nivel-minimo N2 --codec pcm_s16le
+$S vender "$C/master_pcm" --discografica "$C/discografica" \
+  --publica "$C/dispositivo/publica.pem" -o "$C/cancion_pcm.signet" >/dev/null
+echo "  Tamaño del archivo: FLAC $(du -k "$C/cancion.signet" | cut -f1) KiB, PCM $(du -k "$C/cancion_pcm.signet" | cut -f1) KiB"
 
 titulo "4. Arranque normal (UKI v1): suena, y los ataques desde dentro fallan"
 vm reproducir.sh
 
 titulo "5. Lo que llegó a los altavoces de la VM lleva la marca del dispositivo"
-$S detectar "$C/altavoces.wav" --dispositivos "$C/dispositivo"
+$S detectar "$C/altavoces.wav" --dispositivos "$C/dispositivo" --original "$C/original.wav"
 $S grabar "$C/altavoces.wav" "$C/grabacion_analogica.wav" >/dev/null
 echo "  Tras grabarlo en analógico (simulado):"
 $S detectar "$C/grabacion_analogica.wav" --dispositivos "$C/dispositivo" | tail -2
@@ -194,7 +200,8 @@ cp "$C/emparejar/licencia_b.bin" "$CB/"
 
 titulo "19. B reproduce la compra con su copia; lo que suena lleva la marca de B"
 vm_b reproducir_copia.sh
-$S detectar "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" | tail -3
+$S detectar "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" \
+  --original "$C/original.wav" | tail -4
 
 titulo "20. B devuelve su copia: ya no la abre, ni con el archivo guardado de antes"
 vm_b liberar.sh
@@ -229,6 +236,7 @@ cp "$C/emparejar/licencia_r.bin" "$CR/"
 
 titulo "23. Luis la reproduce con su licencia; lo que suena lleva su marca"
 vm_r reproducir_vendida.sh
-$S detectar "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" | tail -3
+$S detectar "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" \
+  --original "$C/original.wav" | tail -4
 
 titulo "Fin"

@@ -100,7 +100,7 @@ signature covers.
   "formato": "signet",
   "version": "0.2",
   "audio": {
-    "codec": "pcm_s16le",
+    "codec": "flac",
     "frecuencia": 44100,
     "canales": 2,
     "muestras_por_trama": 4410,
@@ -119,10 +119,10 @@ signature covers.
 | Field | Meaning |
 |---|---|
 | `version` | the header version written by the reference code; v0.1 of this document describes header version `"0.2"` |
-| `audio.codec` | `pcm_s16le` only in v0.1: signed 16-bit little-endian PCM, channels interleaved |
+| `audio.codec` | `flac`: FLAC, 16 bits per sample, one complete FLAC frame per `.signet` frame (7.2); or `pcm_s16le`: signed 16-bit little-endian PCM, channels interleaved (7.1) |
 | `audio.frecuencia` | sample rate in Hz, 8000 to 192000 |
 | `audio.canales` | 1 to 8 |
-| `audio.muestras_por_trama` | samples per channel in each frame (the last one may be shorter) |
+| `audio.muestras_por_trama` | samples per channel in each frame (the last one may be shorter); at most 4608 for `flac` |
 | `audio.muestras` | total samples per channel |
 | `reglas.nivel_minimo` | `"N3"`, `"N2"` or `"N1"` |
 | `reglas.transferible` | reserved for lending and resale (not implemented) |
@@ -146,7 +146,8 @@ offset size field
 0      4    magic "SGR1"
 4      1    record version = 1
 5      1    minimum level: 0 = N3, 1 = N2, 2 = N1
-6      1    flags: bit 0 = transferable, bit 1 = Bluetooth allowed
+6      1    flags: bit 0 = transferable, bit 1 = Bluetooth allowed,
+            bit 2 = codec is flac (otherwise pcm_s16le); bits 3-7 = 0
 7      1    channels
 8      4    sample rate (Hz)
 12     4    samples per channel per frame
@@ -157,8 +158,10 @@ offset size field
 The rules are bound to the licence through the OAEP label (6.3). Changing
 any rule, for example lowering the minimum level, changes the label, and the
 device's TPM or TEE then refuses to unwrap the licence. A secure player MUST
-refuse a record with an unknown magic or version, a level above 2, or values
-outside the ranges in 4.1.
+refuse a record with an unknown magic or version, a level above 2, a reserved
+flag set, or values outside the ranges in 4.1. Because the codec is a flag,
+a FLAC release cannot be passed off as PCM, or the other way round, without
+the licence failing to open.
 
 ## 6. Device key, device ID and licence
 
@@ -191,16 +194,48 @@ another licence; the frames do not change.
 
 ## 7. Audio frames
 
-Each frame is `nonce (12 bytes) || AES-256-GCM ciphertext || tag (16 bytes)`:
-
-- key: `content_key`;
-- nonce: 12 random bytes, unique per frame;
-- additional authenticated data: the frame index as u32, starting at 0;
-- plaintext: `muestras_por_trama` samples per channel of interleaved
-  `pcm_s16le` (the last frame may be shorter).
+All frames use AES-256-GCM with `content_key` and a 12-byte random nonce,
+unique per frame. The frame index, as u32 starting at 0, is always part of
+the additional authenticated data (AAD).
 
 A player MUST decrypt frames in order and MUST stop at the first frame that
 fails authentication, so frames cannot be modified, dropped or reordered.
+
+### 7.1 `pcm_s16le`
+
+Each frame is `nonce (12) || ciphertext || tag (16)`, with AAD = the frame
+index. The plaintext is `muestras_por_trama` samples per channel of
+interleaved `pcm_s16le` (the last frame may be shorter).
+
+### 7.2 `flac` (selective encryption)
+
+Each `.signet` frame carries one complete FLAC frame (RFC 9639, section 9),
+16 bits per sample, with the channels, sample rate and block size of the
+header and rules. The FLAC frame header, from the sync code up to and
+including its CRC-8, stays in the clear; the rest of the FLAC frame (the
+subframes, padding and CRC-16) is encrypted:
+
+```
+nonce (12) || h (u8) || FLAC frame header (h bytes) || ciphertext || tag (16)
+AAD = frame index (u32) || FLAC frame header
+```
+
+`h` is between 6 and 16. The clear header lets tools see the stream
+structure (block size, sample rate, channels, frame number) without the
+audio, as CENC subsample encryption does; being in the AAD, it cannot be
+changed. No `STREAMINFO` is stored: its values are in the header and rules,
+and its MD5 of the audio is not wanted.
+
+At N2 and N1, the FLAC frame MUST be decoded inside the kernel module or
+the trusted application, after decryption and before the watermark, since
+decoding it elsewhere would expose the audio. The secure player MUST refuse a
+frame whose FLAC header does not match the rules (sample rate, channels, 16
+bits), whose block size differs from `muestras_por_trama` (except in the last
+frame, where it may be smaller), whose CRC-8 or CRC-16 is wrong, or whose
+decoded samples do not fit in 16 bits. The reference decoder
+(`n2/modulo/signet_flac.c`) supports all of 16-bit FLAC: constant, verbatim,
+fixed and LPC subframes, Rice and Rice2 residuals with escape codes, wasted
+bits and the three stereo decorrelation modes, with integer arithmetic only.
 
 ## 8. Watermark
 
@@ -706,7 +741,7 @@ characters plus a check character, in groups of four.
 
 ## 14. Not yet specified
 
-- FLAC with selective encryption, and other codecs.
+- Lossy codecs (Opus), and FLAC above 16 bits per sample.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.
 - Distribution and revocation of label keys and of device keys.
@@ -726,6 +761,13 @@ frames, Bluetooth allowed, not transferable:
 ```
 53475231 01 01 02 02 0000ac44 0000113a 00000064 00000000
 oaep_label = "e5177c498d33a15655a17362573d0d42" || 0x00
+```
+
+The same release in FLAC (flag bit 2 set):
+
+```
+53475231 01 01 06 02 0000ac44 0000113a 00000064 00000000
+oaep_label = "66824ac4a19fcaf9df290e9a42a0f3d9" || 0x00
 ```
 
 Watermark sequence for `ID = "0123456789abcdef"`: block 0 is

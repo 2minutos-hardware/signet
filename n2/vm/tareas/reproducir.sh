@@ -7,6 +7,9 @@ titulo() { echo; echo "━━━ $* ━━━"; }
 titulo "Reproducir el estreno (exige N2) a través del módulo"
 python3 -m signet n2-reproducir /salida/cancion.signet --dispositivo $D --confianza /salida/firma.pub
 
+titulo "La misma canción sin comprimir (PCM): también suena"
+python3 -m signet n2-reproducir /salida/cancion_pcm.signet --dispositivo $D --confianza /salida/firma.pub | tail -1
+
 titulo "ATAQUE: desprecintar S tras el cierre, con la aprobación local (está en disco)"
 cd /tmp
 /salida/prueba_nucleo /dev/tpmrm0 desprecintar $D $D/locales/v1.apr.apl 2>&1 | sed 's/^/  /'
@@ -43,6 +46,38 @@ try:
     m.escribir_trama(bytes(t)); print("  ‼ trama modificada aceptada")
 except n2.ErrorModulo as e:
     print("  ✓ rechazada:", e)
+PY
+
+titulo "ATAQUE: cambiar la cabecera FLAC, que va en claro, de una trama"
+python3 - <<'PY'
+from signet import formato, n2
+cab, tramas, _, _ = formato.leer("/salida/cancion.signet")
+d = "/salida/dispositivo"
+m = n2.Modulo()
+m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
+        formato.unb64(cab["licencia"]["clave_envuelta"]),
+        formato.reglas_binarias(cab, len(tramas)))
+t = bytearray(tramas[0]); t[13 + 3] ^= 0x10      # canales: L/R -> otro modo estéreo
+try:
+    m.escribir_trama(bytes(t)); print("  ‼ cabecera FLAC modificada aceptada")
+except n2.ErrorModulo as e:
+    print("  ✓ rechazada:", e)
+PY
+
+titulo "ATAQUE: hacer pasar el FLAC por PCM (quitar el indicador del códec en las reglas)"
+python3 - <<'PY'
+from signet import formato, n2
+cab, tramas, _, _ = formato.leer("/salida/cancion.signet")
+cab["audio"]["codec"] = "pcm_s16le"
+d = "/salida/dispositivo"
+m = n2.Modulo()
+try:
+    m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
+            formato.unb64(cab["licencia"]["clave_envuelta"]),
+            formato.reglas_binarias(cab, len(tramas)))
+    print("  ‼ aceptadas")
+except n2.ErrorModulo as e:
+    print("  ✓ rechazado:", e)
 PY
 
 titulo "ATAQUE: rebajar el nivel mínimo en las reglas (N2 -> N3)"

@@ -18,6 +18,7 @@
 #include <trace.h>
 
 #include <signet_ta.h>
+#include "signet_flac.h"
 #include "signet_id.h"
 #include "signet_marca.h"
 
@@ -26,6 +27,8 @@
 #define NIVEL_N1	2
 #define TAM_NONCE	12
 #define TAM_ETIQ	16
+#define REGLAS_FLAC	0x04	/* indicador de las reglas: códec FLAC */
+#define REGLAS_INDICADORES 0x07
 
 struct sesion {
 	bool abierta;
@@ -34,6 +37,12 @@ struct sesion {
 	char id[17];
 	struct sl_marca marca;
 	uint8_t *pcm;
+	bool flac;
+	uint8_t *entrada;	/* copia segura de la trama cifrada (la memoria del
+				 * parámetro la comparte el mundo normal) */
+	size_t tam_entrada;
+	uint8_t *trama;		/* FLAC: la trama entera, ya descifrada */
+	s32 *trabajo;		/* FLAC: canales * mpt */
 };
 
 /* -- Plataforma del núcleo común (n2/modulo): solo hace falta SHA-256 ------- */
@@ -159,7 +168,16 @@ static void cerrar_cancion(struct sesion *s)
 	s->gcm = TEE_HANDLE_NULL;
 	if (s->pcm)
 		TEE_Free(s->pcm);
+	if (s->trama)
+		TEE_Free(s->trama);
+	if (s->entrada)
+		TEE_Free(s->entrada);
+	s->entrada = NULL;
+	if (s->trabajo)
+		TEE_Free(s->trabajo);
 	s->pcm = NULL;
+	s->trama = NULL;
+	s->trabajo = NULL;
 	s->abierta = false;
 }
 
@@ -189,12 +207,14 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 	r = p[1].memref.buffer;
 	if (memcmp(r, "SGR1", 4) || r[4] != 1 || r[5] > NIVEL_N1)
 		return TEE_ERROR_BAD_FORMAT;
+	s->flac = r[6] & REGLAS_FLAC;
 	s->canales = r[7];
 	s->frecuencia = be32(r + 8);
 	s->mpt = be32(r + 12);
 	s->ntramas = be32(r + 16);
 	if (s->canales < 1 || s->canales > 8 || s->mpt < 1 || s->mpt > 48000 ||
-	    !s->ntramas)
+	    !s->ntramas || (r[6] & ~REGLAS_INDICADORES) ||
+	    (s->flac && s->mpt > SL_FLAC_MAX_BLOQUE))
 		return TEE_ERROR_BAD_FORMAT;
 
 	/* Etiqueta OAEP = hex(SHA-256(reglas)[:16]) + '\0', como en N2 y Python. */
@@ -243,7 +263,17 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 	TEE_MemFill(k, 0, sizeof(k));
 	if (!res) {
 		s->pcm = TEE_Malloc((size_t)s->mpt * s->canales * 2, TEE_MALLOC_FILL_ZERO);
-		if (!s->pcm)
+		if (s->flac) {
+			s->trama = TEE_Malloc(SL_FLAC_MAX_TRAMA(s->canales, s->mpt),
+					      TEE_MALLOC_FILL_ZERO);
+			s->trabajo = TEE_Malloc((size_t)s->mpt * s->canales * sizeof(s32),
+						TEE_MALLOC_FILL_ZERO);
+		}
+		s->tam_entrada = TAM_NONCE + 1 + TAM_ETIQ +
+				 (s->flac ? SL_FLAC_MAX_TRAMA(s->canales, s->mpt) :
+					    (size_t)s->mpt * s->canales * 2);
+		s->entrada = TEE_Malloc(s->tam_entrada, TEE_MALLOC_FILL_ZERO);
+		if (!s->pcm || !s->entrada || (s->flac && (!s->trama || !s->trabajo)))
 			res = TEE_ERROR_OUT_OF_MEMORY;
 	}
 	if (res) {
@@ -262,7 +292,7 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 
 static TEE_Result trama(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 {
-	const uint8_t *t = p[0].memref.buffer;
+	const uint8_t *t;
 	size_t n = p[0].memref.size, ct, lleno, salida;
 	uint8_t aad[4];
 	TEE_Result res;
@@ -275,27 +305,71 @@ static TEE_Result trama(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 	if (s->siguiente >= s->ntramas)
 		return TEE_ERROR_OVERFLOW;
 	lleno = (size_t)s->mpt * s->canales * 2;
-	if (n < TAM_NONCE + TAM_ETIQ + 2 || n > TAM_NONCE + lleno + TAM_ETIQ)
+	if (n > s->tam_entrada)
 		return TEE_ERROR_BAD_PARAMETERS;
-	ct = n - TAM_NONCE - TAM_ETIQ;
-	if (ct % (2 * s->canales) || (ct != lleno && s->siguiente != s->ntramas - 1))
-		return TEE_ERROR_BAD_PARAMETERS;
-
+	TEE_MemMove(s->entrada, p[0].memref.buffer, n);
+	t = s->entrada;
 	aad[0] = s->siguiente >> 24;
 	aad[1] = s->siguiente >> 16;
 	aad[2] = s->siguiente >> 8;
 	aad[3] = s->siguiente;
-	res = TEE_AEInit(s->gcm, t, TAM_NONCE, TAM_ETIQ * 8, sizeof(aad), ct);
-	if (res)
-		return res;
-	TEE_AEUpdateAAD(s->gcm, aad, sizeof(aad));
-	salida = lleno;
-	res = TEE_AEDecryptFinal(s->gcm, t + TAM_NONCE, ct, s->pcm, &salida,
-				 (void *)(t + TAM_NONCE + ct), TAM_ETIQ);
+	if (s->flac) {
+		/*
+		 * nonce || h || cabecera FLAC (h bytes, en claro) || resto cifrado
+		 * || etiqueta. AAD: índice || cabecera FLAC.
+		 */
+		size_t maxt = SL_FLAC_MAX_TRAMA(s->canales, s->mpt);
+		uint8_t h;
+		int m;
+
+		if (n < TAM_NONCE + 1 + 10 + TAM_ETIQ || n > TAM_NONCE + 1 + maxt + TAM_ETIQ)
+			return TEE_ERROR_BAD_PARAMETERS;
+		h = t[TAM_NONCE];
+		if (h < 6 || h > 16 || TAM_NONCE + 1 + (size_t)h + TAM_ETIQ > n)
+			return TEE_ERROR_BAD_PARAMETERS;
+		ct = n - TAM_NONCE - 1 - h - TAM_ETIQ;
+		res = TEE_AEInit(s->gcm, t, TAM_NONCE, TAM_ETIQ * 8, sizeof(aad) + h, ct);
+		if (res)
+			return res;
+		TEE_AEUpdateAAD(s->gcm, aad, sizeof(aad));
+		TEE_AEUpdateAAD(s->gcm, t + TAM_NONCE + 1, h);
+		TEE_MemMove(s->trama, t + TAM_NONCE + 1, h);	/* de la copia segura */
+		salida = maxt - h;
+		res = TEE_AEDecryptFinal(s->gcm, t + TAM_NONCE + 1 + h, ct, s->trama + h, &salida,
+					 (void *)(t + n - TAM_ETIQ), TAM_ETIQ);
+		if (!res) {
+			m = sl_flac_trama(s->trama, h + salida, s->frecuencia, s->canales,
+					  s->trabajo, (s16 *)(void *)s->pcm, s->mpt);
+			TEE_MemFill(s->trama, 0, maxt);
+			TEE_MemFill(s->trabajo, 0, (size_t)s->mpt * s->canales * sizeof(s32));
+			if (m < 0 || ((uint32_t)m != s->mpt && s->siguiente != s->ntramas - 1)) {
+				EMSG("signet: la trama %u no es FLAC válido para estas reglas",
+				     s->siguiente);
+				TEE_MemFill(s->pcm, 0, lleno);
+				return TEE_ERROR_BAD_FORMAT;
+			}
+			salida = (size_t)m * 2 * s->canales;
+		}
+	} else {
+		if (n < TAM_NONCE + TAM_ETIQ + 2 || n > TAM_NONCE + lleno + TAM_ETIQ)
+			return TEE_ERROR_BAD_PARAMETERS;
+		ct = n - TAM_NONCE - TAM_ETIQ;
+		if (ct % (2 * s->canales) || (ct != lleno && s->siguiente != s->ntramas - 1))
+			return TEE_ERROR_BAD_PARAMETERS;
+		res = TEE_AEInit(s->gcm, t, TAM_NONCE, TAM_ETIQ * 8, sizeof(aad), ct);
+		if (res)
+			return res;
+		TEE_AEUpdateAAD(s->gcm, aad, sizeof(aad));
+		salida = lleno;
+		res = TEE_AEDecryptFinal(s->gcm, t + TAM_NONCE, ct, s->pcm, &salida,
+					 (void *)(t + TAM_NONCE + ct), TAM_ETIQ);
+	}
 	if (res) {
 		EMSG("signet: la trama %u no supera la verificación (modificada o fuera de orden)",
 		     s->siguiente);
 		TEE_MemFill(s->pcm, 0, lleno);
+		if (s->trama)
+			TEE_MemFill(s->trama, 0, SL_FLAC_MAX_TRAMA(s->canales, s->mpt));
 		return TEE_ERROR_MAC_INVALID;
 	}
 	/* s->pcm viene de TEE_Malloc: alineado para s16. */

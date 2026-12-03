@@ -47,7 +47,7 @@ jobs:
           apt-get update -q
           apt-get install -y -q --no-install-recommends \
             ca-certificates git build-essential kmod openssl libssl-dev \
-            python3 python3-cryptography python3-numpy python3-pefile \
+            python3 python3-cryptography python3-numpy python3-pefile libflac14 \
             qemu-system-x86 ovmf-generic shim-signed grub-efi-amd64-signed mokutil \
             systemd-ukify systemd-boot-efi systemd-tpm sbsigntool efitools \
             swtpm swtpm-tools gnutls-bin tpm2-tools libtss2-tcti-swtpm0t64 \

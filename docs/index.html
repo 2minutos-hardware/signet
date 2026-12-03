@@ -89,7 +89,7 @@
   <h2>Why</h2>
   <p>Streaming downloads can't leave the app, and DRM-free files can't stop anything. Signet sits in between: <b>real ownership</b>, with protection that is reasonable rather than absolute. Anything that comes out of a speaker can be recorded, so the goal isn't to make copying impossible. Signet makes easy copying impossible and makes every leak traceable, without punishing the people who paid.</p>
   <div class="rejilla">
-    <div class="tarjeta"><h3>Yours, offline</h3><p>No account and no server needed to play. You can lend, resell and pass music on; the protocol for that is designed but not built yet.</p></div>
+    <div class="tarjeta"><h3>Yours, offline</h3><p>No account and no server needed to play. You can lend, resell and pass music on, from one personal key to another, offline (working in the prototype).</p></div>
     <div class="tarjeta"><h3>Open by design</h3><p>Standard cryptography (AES-GCM, RSA-OAEP, TPM 2.0, OP-TEE), open code and an open specification. Security rests on keys, not on secrecy.</p></div>
     <div class="tarjeta"><h3>No extra hardware</h3><p>It uses the secure hardware people already have: the TPM in their PC, or the TrustZone TEE in their phone, car or board.</p></div>
   </div>
@@ -97,7 +97,7 @@
 
 <section>
   <h2>How it works</h2>
-  <p>A song is encrypted <b>once</b> at the source. Each purchase only adds a small licence: the song key, sealed to the buyer's device. Every device runs the same open player, but each one has its own secret, its own "dialect", held in secure hardware, so a licence only opens on the device it was sold to.</p>
+  <p>A song is encrypted <b>once</b> at the source, as lossless FLAC (about a fifth of the size of uncompressed audio): each frame header stays readable and the audio inside is encrypted. Each purchase only adds a small licence: the song key, sealed to the buyer's device. Every device runs the same open player, but each one has its own secret, its own "dialect", held in secure hardware, so a licence only opens on the device it was sold to.</p>
   <figure>
     <svg viewBox="0 0 820 230" role="img" aria-label="The label encrypts the song once; the store adds a licence sealed to the buyer's device; inside the device's secure hardware the song is decrypted and watermarked, and only then reaches the speakers.">
       <defs><marker id="punta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" style="fill:var(--suave)"/></marker></defs>
@@ -189,7 +189,7 @@
   <h2>Next steps</h2>
   <ul class="lista">
     <li>A security review of the <a href="https://github.com/2minutos-hardware/signet/blob/main/SPEC.md">specification (v0.1 draft)</a>.</li>
-    <li>FLAC with selective encryption, a personal key with device pairing, and lending and resale.</li>
+    <li>Watermark robustness with real music, lossy compression and resampling.</li>
     <li>Real hardware: a mini PC with a firmware TPM, and an Arm board with secure boot, OP-TEE and an audio interface assignable to the secure world.</li>
   </ul>
 </section>

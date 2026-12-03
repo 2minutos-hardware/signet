@@ -46,6 +46,7 @@
 
 #include "signet_autoridad.h"
 #include "signet_config.h"
+#include "signet_flac.h"
 #include "signet_marca.h"
 #include "signet_registro.h"
 #include "signet_uki.h"
@@ -94,8 +95,11 @@ struct signet_fd {
 	struct snd_pcm_substream *ss;
 	u32 canales, frecuencia, mpt, ntramas, siguiente;
 	u8 iv[TAM_NONCE_GCM];
-	u8 *buf;		/* aad (4) || trama || etiqueta */
+	u8 *buf;		/* aad (4 [+ cabecera FLAC]) || trama || etiqueta */
 	size_t tambuf;
+	bool flac;		/* códec FLAC (indicador de las reglas) */
+	s32 *trabajo;		/* FLAC: canales * mpt enteros de 32 bits */
+	s16 *muestras;		/* FLAC: la trama decodificada */
 	struct sl_marca marca;
 };
 
@@ -1489,6 +1493,10 @@ static void liberar_cancion(struct signet_fd *f)
 	}
 	kfree_sensitive(f->buf);
 	f->buf = NULL;
+	kvfree_sensitive(f->trabajo, (size_t)f->canales * f->mpt * sizeof(s32));
+	kvfree_sensitive(f->muestras, (size_t)f->canales * f->mpt * sizeof(s16));
+	f->trabajo = NULL;
+	f->muestras = NULL;
 	f->abierto = false;
 }
 
@@ -1497,13 +1505,15 @@ static int leer_reglas(struct signet_fd *f, const u8 *r, u32 *nivel_minimo)
 	if (memcmp(r, SIGNET_REGLAS_MAGIA, 4) || r[4] != 1)
 		return -EINVAL;
 	*nivel_minimo = r[5];
+	f->flac = r[6] & SIGNET_REGLAS_FLAC;
 	f->canales = r[7];
 	f->frecuencia = get_unaligned_be32(r + 8);
 	f->mpt = get_unaligned_be32(r + 12);
 	f->ntramas = get_unaligned_be32(r + 16);
 	if (*nivel_minimo > SIGNET_NIVEL_N1 || f->canales < 1 || f->canales > 8 ||
 	    f->frecuencia < 8000 || f->frecuencia > 192000 ||
-	    f->mpt < 1 || f->mpt > 48000 || f->ntramas < 1)
+	    f->mpt < 1 || f->mpt > 48000 || f->ntramas < 1 ||
+	    (r[6] & ~SIGNET_REGLAS_INDICADORES) || (f->flac && f->mpt > SL_FLAC_MAX_BLOQUE))
 		return -EINVAL;
 	return 0;
 }
@@ -1625,9 +1635,15 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 		motivo(f, "no se ha podido preparar AES-GCM");
 		goto fin;
 	}
-	f->tambuf = 4 + (size_t)f->mpt * f->canales * 2 + TAM_ETIQ_GCM;
+	if (f->flac) {
+		f->tambuf = 4 + SL_FLAC_MAX_TRAMA(f->canales, f->mpt) + TAM_ETIQ_GCM;
+		f->trabajo = kvmalloc_array((size_t)f->canales * f->mpt, sizeof(s32), GFP_KERNEL);
+		f->muestras = kvmalloc_array((size_t)f->canales * f->mpt, sizeof(s16), GFP_KERNEL);
+	} else {
+		f->tambuf = 4 + (size_t)f->mpt * f->canales * 2 + TAM_ETIQ_GCM;
+	}
 	f->buf = kmalloc(f->tambuf, GFP_KERNEL);
-	if (!f->buf) {
+	if (!f->buf || (f->flac && (!f->trabajo || !f->muestras))) {
 		rc = -ENOMEM;
 		goto fin;
 	}
@@ -1656,8 +1672,10 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 	DECLARE_CRYPTO_WAIT(espera);
 	struct aead_request *req;
 	struct scatterlist sg;
-	size_t lleno, ct;
+	size_t lleno, ct, nad, ini, nmuestras;
+	s16 *pcm;
 	ssize_t rc;
+	u8 h = 0;
 
 	mutex_lock(&f->m);
 	if (!f->abierto) {
@@ -1669,18 +1687,40 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 		goto fin;
 	}
 	lleno = (size_t)f->mpt * f->canales * 2;
-	if (n < TAM_NONCE_GCM + TAM_ETIQ_GCM + 2 ||
-	    n > TAM_NONCE_GCM + lleno + TAM_ETIQ_GCM) {
-		rc = -EINVAL;
-		goto fin;
-	}
-	ct = n - TAM_NONCE_GCM - TAM_ETIQ_GCM;
-	if (ct % (2 * f->canales) || (ct != lleno && f->siguiente != f->ntramas - 1)) {
-		rc = -EINVAL;
-		goto fin;
+	if (f->flac) {
+		/*
+		 * nonce || h || cabecera FLAC (h bytes, en claro) || resto cifrado
+		 * || etiqueta. AAD: índice || cabecera FLAC.
+		 */
+		if (n < TAM_NONCE_GCM + 1 + 10 + TAM_ETIQ_GCM ||
+		    n > TAM_NONCE_GCM + 1 + SL_FLAC_MAX_TRAMA(f->canales, f->mpt) + TAM_ETIQ_GCM ||
+		    get_user(h, (const u8 __user *)ubuf + TAM_NONCE_GCM)) {
+			rc = -EINVAL;
+			goto fin;
+		}
+		if (h < 6 || h > 16 || TAM_NONCE_GCM + 1 + h + TAM_ETIQ_GCM > n) {
+			rc = -EINVAL;
+			goto fin;
+		}
+		nad = 4 + h;
+		ct = n - TAM_NONCE_GCM - 1 - h - TAM_ETIQ_GCM;
+		ini = TAM_NONCE_GCM + 1;
+	} else {
+		if (n < TAM_NONCE_GCM + TAM_ETIQ_GCM + 2 ||
+		    n > TAM_NONCE_GCM + lleno + TAM_ETIQ_GCM) {
+			rc = -EINVAL;
+			goto fin;
+		}
+		ct = n - TAM_NONCE_GCM - TAM_ETIQ_GCM;
+		if (ct % (2 * f->canales) || (ct != lleno && f->siguiente != f->ntramas - 1)) {
+			rc = -EINVAL;
+			goto fin;
+		}
+		nad = 4;
+		ini = TAM_NONCE_GCM;
 	}
 	if (copy_from_user(f->iv, ubuf, TAM_NONCE_GCM) ||
-	    copy_from_user(f->buf + 4, ubuf + TAM_NONCE_GCM, n - TAM_NONCE_GCM)) {
+	    copy_from_user(f->buf + 4, ubuf + ini, n - ini)) {
 		rc = -EFAULT;
 		goto fin;
 	}
@@ -1691,10 +1731,10 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 		rc = -ENOMEM;
 		goto fin;
 	}
-	sg_init_one(&sg, f->buf, 4 + ct + TAM_ETIQ_GCM);
+	sg_init_one(&sg, f->buf, nad + ct + TAM_ETIQ_GCM);
 	aead_request_set_callback(req, CRYPTO_TFM_REQ_MAY_SLEEP |
 				  CRYPTO_TFM_REQ_MAY_BACKLOG, crypto_req_done, &espera);
-	aead_request_set_ad(req, 4);
+	aead_request_set_ad(req, nad);
 	aead_request_set_crypt(req, &sg, &sg, ct + TAM_ETIQ_GCM, f->iv);
 	rc = crypto_wait_req(crypto_aead_decrypt(req), &espera);
 	aead_request_free(req);
@@ -1704,9 +1744,24 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 		rc = -EBADMSG;
 		goto borrar;
 	}
-	sl_marca_aplicar(&f->marca, (s16 *)(f->buf + 4), ct / (2 * f->canales),
-			 f->canales);
-	rc = a_la_tarjeta(f, (const s16 *)(f->buf + 4), ct / (2 * f->canales));
+	if (f->flac) {
+		/* La trama FLAC entera (cabecera y lo descifrado) está seguida en buf + 4. */
+		int r = sl_flac_trama(f->buf + 4, h + ct, f->frecuencia, f->canales,
+				      f->trabajo, f->muestras, f->mpt);
+
+		if (r < 0 || ((u32)r != f->mpt && f->siguiente != f->ntramas - 1)) {
+			motivo(f, "la trama %u no es FLAC válido para estas reglas", f->siguiente);
+			rc = -EBADMSG;
+			goto borrar;
+		}
+		pcm = f->muestras;
+		nmuestras = (size_t)r;
+	} else {
+		pcm = (s16 *)(f->buf + 4);
+		nmuestras = ct / (2 * f->canales);
+	}
+	sl_marca_aplicar(&f->marca, pcm, nmuestras, f->canales);
+	rc = a_la_tarjeta(f, pcm, nmuestras);
 	if (rc) {
 		motivo(f, "error al escribir en la tarjeta (%zd)", rc);
 		goto borrar;
@@ -1717,6 +1772,10 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 	rc = (ssize_t)n;
 borrar:
 	memzero_explicit(f->buf, f->tambuf);
+	if (f->flac) {
+		memzero_explicit(f->trabajo, (size_t)f->canales * f->mpt * sizeof(s32));
+		memzero_explicit(f->muestras, lleno);
+	}
 fin:
 	mutex_unlock(&f->m);
 	return rc;
