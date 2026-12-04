@@ -642,9 +642,20 @@ falsificada, vuelta atrás, sin lista, llave robada que deja de operar, y una
 copia a un dispositivo no revocado que sí se hace) y en la VM (demo N2, paso
 24, con el módulo de verdad).
 
-Pendiente: un ladrón que nunca carga una lista nueva aún puede vender lo que
-tenía a una llave que no la compruebe. Lo cierra la atestación en los dos
-sentidos: quien recibe comprueba también a quien envía.
+**Atestación en los dos sentidos.** Un ladrón que nunca carga una lista
+nueva podía seguir vendiendo lo que tenía. Ahora quien recibe comprueba antes
+a quien envía: quien envía resuelve un reto de quien recibe (su atestación
+lleva 16 ceros como destinatario); el módulo de quien recibe la comprueba con
+el ioctl `COMPROBAR` (que es Signet y que ninguno de los dos está revocado) y
+solo entonces atestigua, con el ID de quien envía como destinatario, en el
+mismo descriptor, una sola vez y antes de un minuto. Quien envía calcula los
+datos con su propio ID: una atestación hecha para otra llave, o sin
+destinatario, no le vale. En el ayudante, `signet-arranque atestar` (quien
+envía) y `atestar-para` (quien recibe). La demo N2 hace los mismos arranques
+que antes: cada dispositivo aprovecha el arranque en que da su identidad o
+pone su reto para resolver el del otro. Queda un caso: quien recibe sin
+haber visto nunca una lista tan nueva como la revocación (el que compra algo
+nuevo en la tienda la recibe).
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

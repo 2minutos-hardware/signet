@@ -65,6 +65,7 @@
 #define SL_E_ATEST_OBJETO	(-0x5303)	/* lo certificado no es la clave dada */
 #define SL_E_ATEST_CREACION	(-0x5304)	/* creadas fuera de un arranque aprobado */
 #define SL_E_ATEST_FIRMA	(-0x5305)	/* la firma no es de K */
+#define SL_E_ATEST_DATOS	(-0x5306)	/* hecha para otro reto, nivel o destinatario */
 /* Texto de esos errores, o NULL si `rc` no es uno de ellos. */
 const char *sl_explicar(int rc);
 
@@ -298,9 +299,18 @@ int sl_comprobar_atestacion(struct sl_tpm *t, const struct sl_reto *r,
 int sl_reenvolver(struct sl_tpm *t, const u8 *clave, size_t nclave,
 		  const struct sl_blob *d_destino, const u8 *etiqueta, size_t netiqueta,
 		  u8 salida[256]);
-/* Lo que va en el CertifyCreation: H(nonce || nivel || ID de D_B). */
+/*
+ * Lo que va en el CertifyCreation: H(nonce || nivel || ID de D || ID del otro).
+ * El otro es el dispositivo para el que atestigua quien recibe (que ya lo ha
+ * comprobado: atestación en los dos sentidos); quien envía atestigua sin otro
+ * (`d_pub_otro` = NULL: 16 ceros).
+ */
 void sl_datos_atestacion(const u8 nonce[32], unsigned int nivel,
-			 const struct sl_blob *d_pub, u8 datos[32]);
+			 const struct sl_blob *d_pub, const struct sl_blob *d_pub_otro,
+			 u8 datos[32]);
+/* Lo mismo con los IDs (16 caracteres; `otro` NULL: ceros). */
+void sl_datos_atestacion_ids(const u8 nonce[32], unsigned int nivel, const char *id,
+			     const char *otro, u8 datos[32]);
 /*
  * De una serie de aprobaciones de la autoridad (SGA1 seguidas), los PCR de
  * fase de las que tienen la firma buena: los estados de arranque en los que

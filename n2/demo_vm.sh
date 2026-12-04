@@ -178,19 +178,27 @@ cp -r "$C/aprobaciones" "$CB/"
 cp "$C/cancion.signet" "$C/firma.pub" "$CB/"
 cp "$VM/estado/OVMF_VARS.fd" "$VM/estado/OVMF_VARS_b.fd"
 touch "$CB/aprovisionar"
-echo "  B se aprovisiona y da su identidad (la EK de su TPM, con su certificado):"
+echo "  Ana pone el PIN de su llave, y la llave da su identidad:"
+vm poner_pin.sh
+mkdir -p "$C/emparejar/L" "$CB/llave"
+for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$C/dispositivo/$f" "$C/emparejar/L/"; done
+cp "$C/emparejar/L/"* "$CB/llave/"
+echo
+echo "  B se aprovisiona, da su identidad (la EK de su TPM, con su certificado) y le"
+echo "  pone un reto a la llave (atestación en los dos sentidos):"
 vm_b identidad.sh
 $S n2-dispositivo "$CB/dispositivo" --nombre "Coche de Ana (B)"
 for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CB/dispositivo/$f" "$C/emparejar/B/"; done
+cp "$CB/reto_para_llave.bin" "$C/emparejar/reto_de_b.bin"
 echo
-echo "  Ana pone el PIN de su llave:"
-vm poner_pin.sh
-echo
-echo "  La llave comprueba la EK de B y le pone un reto (firmado con su S):"
+echo "  La llave comprueba la EK de B y le pone un reto (firmado con su S), y"
+echo "  resuelve el de B:"
 vm reto.sh
 cp "$C/emparejar/reto.bin" "$CB/"
+cp "$C/emparejar/atest_llave_b.bin" "$CB/atest_llave.bin"
 echo
-echo "  B resuelve el reto y atestigua que sus claves son de Signet:"
+echo "  B comprueba a la llave y, solo entonces, atestigua para ella que sus claves"
+echo "  son de Signet:"
 vm_b atestar.sh
 cp "$CB/atestacion.bin" "$C/emparejar/"
 echo
@@ -217,16 +225,20 @@ cp -r "$C/aprobaciones" "$CR/"
 cp "$C/cancion.signet" "$C/firma.pub" "$CR/"
 cp "$VM/estado/OVMF_VARS.fd" "$VM/estado/OVMF_VARS_r.fd"
 touch "$CR/aprovisionar"
-echo "  La llave de Luis se aprovisiona y da su identidad:"
+mkdir -p "$CR/llave"
+cp "$C/emparejar/L/"* "$CR/llave/"
+echo "  La llave de Luis se aprovisiona, da su identidad y le pone un reto a la de Ana:"
 vm_r identidad.sh
 $S n2-dispositivo "$CR/dispositivo" --nombre "Luis (R)"
 for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CR/dispositivo/$f" "$C/emparejar/R/"; done
+cp "$CR/reto_para_llave.bin" "$C/emparejar/reto_de_r.bin"
 echo
-echo "  La llave de Ana le pone un reto:"
+echo "  La llave de Ana le pone un reto y resuelve el de Luis:"
 vm reto_r.sh
 cp "$C/emparejar/reto_r.bin" "$CR/reto.bin"
+cp "$C/emparejar/atest_llave_r.bin" "$CR/atest_llave.bin"
 echo
-echo "  La llave de Luis lo resuelve y atestigua sus claves:"
+echo "  La llave de Luis comprueba la de Ana, y luego atestigua para ella:"
 vm_r atestar.sh
 cp "$CR/atestacion.bin" "$C/emparejar/atestacion_r.bin"
 echo
@@ -254,8 +266,13 @@ $S vender "$C/master" --discografica "$C/discografica" \
   --publica "$C/dispositivo/publica.pem" -o "$C/cancion3.signet"
 vm revocaciones.sh
 echo
-echo "  La llave robada, en cuanto ve la lista, no atestigua para recibir nada:"
+echo "  La llave robada, sin la lista, resuelve un reto de la de Ana para venderle algo;"
+echo "  pero en cuanto ve la lista, no atestigua para recibir nada:"
 cp "$C/discografica/lista.sgl" "$CR/"
 vm_r revocada_r.sh
+cp "$CR/atest_emisor.bin" "$C/emparejar/atest_r_emisor.bin"
+echo
+echo "  La llave de Ana, antes de recibir nada de la robada, la comprueba:"
+vm comprobar_r.sh
 
 titulo "Fin"

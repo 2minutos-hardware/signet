@@ -148,7 +148,9 @@ Shown in the demos:
   it: the list travels with every new purchase, the kernel module checks the
   store's signature with the TPM and never goes back to an older list, and
   then refuses to pair with or sell to a revoked device, and a revoked device
-  stops doing either. A device whose keys were created outside an approved boot (for
+  stops doing either. Attestation goes both ways: a device checks the key
+  before receiving anything from it, so it also refuses to receive from a
+  revoked key that never loaded the list. A device whose keys were created outside an approved boot (for
   example by root, with a password it knows) is refused. The rest of the
   ownership design (lending, resale, recovery) is in
   [SPEC.md](SPEC.md#13-ownership-personal-key-pairing-and-transfer-draft).

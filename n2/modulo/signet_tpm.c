@@ -953,6 +953,8 @@ const char *sl_explicar(int rc)
 		return "atestación rechazada: lo certificado no es la clave que presenta";
 	case SL_E_ATEST_CREACION:
 		return "atestación rechazada: sus claves no se crearon en un arranque aprobado";
+	case SL_E_ATEST_DATOS:
+		return "atestación rechazada: no se hizo para este reto, este nivel o este destinatario";
 	case SL_E_ATEST_FIRMA:
 		return "atestación rechazada: la firma no es de su clave K";
 	case SL_E_ESTADO:
@@ -2782,7 +2784,7 @@ static int comprobar_creacion(const u8 *attest, u16 nattest, const struct sl_blo
 	if (l.mal || nx != 34 || distintos(x, nombre, 34))
 		return SL_E_ATEST_OBJETO;
 	if (nextra != 32 || distintos(extra, datos, 32))
-		return SL_E_ATEST_RETO;
+		return SL_E_ATEST_DATOS;
 	x = l2b(&l, &nx);			/* creationHash */
 	if (l.mal || nx != 32 || distintos(x, h, 32))
 		return SL_E_ATEST_CREACION;
@@ -2914,17 +2916,31 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n)
 	return 0;
 }
 
-void sl_datos_atestacion(const u8 nonce[32], unsigned int nivel,
-			 const struct sl_blob *d_pub, u8 datos[32])
+void sl_datos_atestacion_ids(const u8 nonce[32], unsigned int nivel, const char *id,
+			     const char *otro, u8 datos[32])
 {
-	u8 b[32 + 1 + 16];
-	char id[17] = "";
+	u8 b[32 + 1 + 16 + 16];
 
-	sl_id_dispositivo(d_pub, id);
 	memcpy(b, nonce, 32);
 	b[32] = (u8)nivel;
 	memcpy(b + 33, id, 16);
+	if (otro)
+		memcpy(b + 49, otro, 16);
+	else
+		memset(b + 49, 0, 16);
 	sl_sha256(b, sizeof(b), datos);
+}
+
+void sl_datos_atestacion(const u8 nonce[32], unsigned int nivel,
+			 const struct sl_blob *d_pub, const struct sl_blob *d_pub_otro,
+			 u8 datos[32])
+{
+	char id[17] = "", otro[17] = "";
+
+	sl_id_dispositivo(d_pub, id);
+	if (d_pub_otro)
+		sl_id_dispositivo(d_pub_otro, otro);
+	sl_datos_atestacion_ids(nonce, nivel, id, d_pub_otro ? otro : NULL, datos);
 }
 
 int sl_estados_aprobados(struct sl_tpm *t, const struct sl_autoridad *a,

@@ -23,7 +23,9 @@
  *   prueba_nucleo PUERTO ek                  comprueba la EK con su certificado
  *   prueba_nucleo PUERTO identidad DIR       DIR/identidad.der: certificado de la EK y cadena
  *   prueba_nucleo - reto DIR_B SALIDA        la llave: comprueba la EK de B y le pone un reto
- *   arrancar ... -a RETO NIVEL SALIDA        B: resuelve el reto y certifica su D con K
+ *   arrancar ... -a RETO NIVEL SALIDA        el que envía: resuelve el reto (sin otro)
+ *   arrancar ... -A RETO NIVEL SALIDA RETO_DE_B DIR_OTRO ATEST_OTRO NIVEL_OTRO
+ *                                            B: comprueba al que envía y atestigua para él
  *   arrancar ... -e RETO DIR_B NIVEL ATESTACIÓN LICENCIA REGLAS SALIDA
  *                                            la llave: comprueba a B y le copia la licencia
  *   arrancar ... -L LISTA                    acepta la lista de revocaciones de la
@@ -53,20 +55,6 @@ static struct sl_tpm t;
 static void morir(const char *que, int rc);
 static void leer(const char *dir, const char *nombre, u8 *b, size_t cap, size_t *n);
 
-/* datos del Certify: H(nonce || nivel || ID de D_B) */
-static void datos_atestacion(const u8 nonce[32], unsigned int nivel,
-			     const struct sl_blob *d_pub, u8 datos[32])
-{
-	u8 b[32 + 1 + 16];
-	char id[17];
-
-	sl_id_dispositivo(d_pub, id);
-	memcpy(b, nonce, 32);
-	b[32] = (u8)nivel;
-	memcpy(b + 33, id, 16);
-	sl_sha256(b, sizeof(b), datos);
-}
-
 /* Como el módulo: si el dueño puso PIN, emparejar, transferir o desemparejar
  * sin recibo lo piden (aquí, de SIGNET_PIN). */
 static void exigir_pin(const u8 secreto[SL_TAM_SECRETO])
@@ -79,6 +67,31 @@ static void exigir_pin(const u8 secreto[SL_TAM_SECRETO])
 	rc = sl_pin_comprobar(&t, secreto, (const u8 *)(pin ? pin : ""), pin ? strlen(pin) : 0);
 	if (rc)
 		morir("PIN", rc);
+}
+
+static int leer_apl(const char *ruta, struct sl_aprobacion_local *al);
+
+/* Estados de arranque que acepta este dispositivo en otro: los de sus
+ * aprobaciones locales (enter-initrd de UKI aprobadas). */
+static int estados_validos(const char *dir, u8 (*validos)[32])
+{
+	char dir_v[600], ruta_v[1200];
+	struct dirent *dv;
+	int n = 0;
+	DIR *dd;
+
+	snprintf(dir_v, sizeof(dir_v), "%s/locales", dir);
+	dd = opendir(dir_v);
+	while (dd && n < 16 && (dv = readdir(dd))) {
+		struct sl_aprobacion_local alv;
+
+		snprintf(ruta_v, sizeof(ruta_v), "%s/%s", dir_v, dv->d_name);
+		if (strstr(dv->d_name, ".apl") && !leer_apl(ruta_v, &alv))
+			memcpy(validos[n++], alv.pcr, 32);
+	}
+	if (dd)
+		closedir(dd);
+	return n;
 }
 
 /* Lista de revocaciones aceptada con -L (si la hay). */
@@ -452,7 +465,7 @@ int main(int argc, char **argv)
 				leer_blob(argv[3], "k.crea", &crea[2]);
 				leer_blob(argv[3], "k.ticket", &crea[3]);
 				revocaciones(&t, secreto, lista, &dpub, NULL);
-				datos_atestacion(r.nonce, (unsigned int)atoi(argv[i + 2]), &dpub, datos);
+				sl_datos_atestacion(r.nonce, (unsigned int)atoi(argv[i + 2]), &dpub, NULL, datos);
 				rc = sl_atestar(&t, secreto, &kpub, &kpriv, &dpub, &dpriv, crea, &r,
 						datos, &a);
 				if (rc)
@@ -462,6 +475,50 @@ int main(int argc, char **argv)
 					morir(argv[i + 3], -EIO);
 				fclose(f);
 				printf("atestación de este dispositivo en %s\n", argv[i + 3]);
+			} else if (!strcmp(argv[i], "-A") && i + 7 < argc) {
+				/* B, que va a recibir: comprueba primero al que envía
+				 * (su atestación para un reto de B), y solo entonces
+				 * resuelve su reto y atestigua para él.
+				 * -A RETO NIVEL SALIDA RETO_DE_B DIR_OTRO ATEST_OTRO NIVEL_OTRO */
+				static struct sl_blob crea[4], ko, dko, cdo, cko;
+				static u8 validos[16][32];
+				struct sl_reto r2;
+				struct sl_atestacion ao;
+				size_t na;
+				int nvalidos;
+
+				leer_reto(argv[i + 4], &r2);
+				leer_blob(argv[i + 5], "k.pub", &ko);
+				leer_blob(argv[i + 5], "d.pub", &dko);
+				leer_blob(argv[i + 5], "d.crea", &cdo);
+				leer_blob(argv[i + 5], "k.crea", &cko);
+				leer(NULL, argv[i + 6], (u8 *)&ao, sizeof(ao), &na);
+				nvalidos = estados_validos(argv[3], validos);
+				sl_datos_atestacion(r2.nonce, (unsigned int)atoi(argv[i + 7]), &dko, NULL, datos);
+				rc = sl_comprobar_atestacion(&t, &r2, &ko, &dko, &cdo, &cko, &fase,
+							     (const u8 (*)[32])validos, nvalidos,
+							     datos, &ao);
+				if (rc)
+					morir("comprobar al que envía", rc);
+				leer_blob(argv[3], "d.pub", &dpub);
+				revocaciones(&t, secreto, lista, &dpub, &dko);
+				printf("el que envía es un dispositivo Signet de verdad y no está revocado\n");
+				leer_reto(argv[i + 1], &r);
+				leer_blob(argv[3], "d.priv", &dpriv);
+				leer_blob(argv[3], "d.crea", &crea[0]);
+				leer_blob(argv[3], "d.ticket", &crea[1]);
+				leer_blob(argv[3], "k.crea", &crea[2]);
+				leer_blob(argv[3], "k.ticket", &crea[3]);
+				sl_datos_atestacion(r.nonce, (unsigned int)atoi(argv[i + 2]), &dpub, &dko, datos);
+				rc = sl_atestar(&t, secreto, &kpub, &kpriv, &dpub, &dpriv, crea, &r,
+						datos, &a);
+				if (rc)
+					morir("atestar", rc);
+				f = fopen(argv[i + 3], "wb");
+				if (!f || fwrite(&a, 1, sizeof(a), f) != sizeof(a))
+					morir(argv[i + 3], -EIO);
+				fclose(f);
+				printf("atestación de este dispositivo, solo para ese, en %s\n", argv[i + 3]);
 			} else if (!strcmp(argv[i], "-x") && i + 2 < argc) {
 				/* B: libera su copia y firma el recibo. */
 				u8 c[SL_TAM_COPIA], recibo[SL_TAM_RECIBO];
@@ -543,7 +600,8 @@ int main(int argc, char **argv)
 				}
 				if (dd)
 					closedir(dd);
-				datos_atestacion(r.nonce, nivel, &dr, datos);
+				leer_blob(argv[3], "d.pub", &dpub);
+				sl_datos_atestacion(r.nonce, nivel, &dr, &dpub, datos);
 				rc = sl_comprobar_atestacion(&t, &r, &kr, &dr, &cr, &ckr, &fase,
 							     (const u8 (*)[32])validos, nvalidos,
 							     datos, &a);
@@ -627,7 +685,8 @@ int main(int argc, char **argv)
 				}
 				if (dd)
 					closedir(dd);
-				datos_atestacion(r.nonce, nivel, &db, datos);
+				leer_blob(argv[3], "d.pub", &dpub);
+				sl_datos_atestacion(r.nonce, nivel, &db, &dpub, datos);
 				rc = sl_comprobar_atestacion(&t, &r, &kb, &db, &cd, &ck, &fase,
 							     (const u8 (*)[32])validos, nvalidos,
 							     datos, &a);

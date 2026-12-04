@@ -91,6 +91,10 @@ static bool hay_pcr_fase_entrada;
 
 struct signet_fd {
 	unsigned long pin_hasta;	/* jiffies: PIN comprobado hasta entonces */
+	/* COMPROBAR: el dispositivo que envía, ya comprobado, hasta par_hasta */
+	char par_id[17];
+	unsigned long par_hasta;
+	bool hay_par;
 	struct mutex m;
 	char motivo[SIGNET_TAM_MOTIVO];
 	char id[17];
@@ -739,7 +743,7 @@ fin:
 }
 
 /* Con `global` tomado: ni este dispositivo ni el otro (o NULL) revocados. */
-static int revocaciones(struct signet_fd *f, struct sl_tpm *t,
+static noinline int revocaciones(struct signet_fd *f, struct sl_tpm *t,
 			const struct sl_blob *propio, const struct sl_blob *otro)
 {
 	u8 a[8], b[8];
@@ -882,8 +886,23 @@ static long op_atestar(struct signet_fd *f, void __user *arg)
 		rc = -EKEYREVOKED;
 		goto fin;
 	}
-	/* El nivel es el de verdad de este módulo, no el que diga nadie. */
-	sl_datos_atestacion(rf->r.nonce, nivel_efectivo(), &b[2], datos);
+	/* El nivel es el de verdad de este módulo, no el que diga nadie. Quien
+	 * recibe atestigua solo para el que acaba de comprobar. */
+	if (a.para_otro) {
+		char id[17];
+
+		if (!f->hay_par || time_after(jiffies, f->par_hasta) ||
+		    sl_id_dispositivo(&b[2], id)) {
+			tpm_cerrar(t, chip);
+			motivo(f, "primero hay que comprobar a quien envía (COMPROBAR)");
+			rc = -EPERM;
+			goto fin;
+		}
+		sl_datos_atestacion_ids(rf->r.nonce, nivel_efectivo(), id, f->par_id, datos);
+		f->hay_par = false;			/* una sola vez */
+	} else {
+		sl_datos_atestacion(rf->r.nonce, nivel_efectivo(), &b[2], NULL, datos);
+	}
 	rc = sl_atestar(t, secreto, &b[0], &b[1], &b[2], &b[3], &b[4], &rf->r, datos, at);
 	tpm_cerrar(t, chip);
 	if (rc) {
@@ -895,11 +914,115 @@ static long op_atestar(struct signet_fd *f, void __user *arg)
 	if (!rc && copy_to_user(arg, &a, sizeof(a)))
 		rc = -EFAULT;
 	if (!rc)
-		motivo(f, "atestación de este dispositivo (nivel %s)",
-		       nivel_efectivo() == SIGNET_NIVEL_N2 ? "N2" : "N3");
+		motivo(f, "atestación de este dispositivo (nivel %s)%s",
+		       nivel_efectivo() == SIGNET_NIVEL_N2 ? "N2" : "N3",
+		       a.para_otro ? ", solo para el dispositivo comprobado" : "");
 fin:
 	mutex_unlock(&global);
 libre:
+	kfree(at);
+	kfree(rf);
+	kfree(b);
+	return rc;
+}
+
+/*
+ * COMPROBAR: quien va a recibir comprueba a quien envía (su atestación para un
+ * reto de este dispositivo), y que ninguno de los dos está revocado. Lo apunta
+ * en el descriptor: ATESTAR con para_otro atestigua solo para él.
+ */
+static noinline long op_comprobar(struct signet_fd *f, void __user *arg)
+{
+	struct signet_comprobar a;
+	struct reto_firmado *rf = NULL;
+	struct sl_atestacion *at = NULL;
+	struct sl_blob *b = NULL;	/* k_pub_o, d_pub_o, d_crea_o, k_crea_o, d_pub */
+	u8 (*validos)[32] = NULL;
+	u8 *apr = NULL, mac[32], nombre[34], datos[32];
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	struct sl_pcrs fase;
+	char id[17];
+	int nvalidos;
+	long rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	f->hay_par = false;
+	if (a.reto.len != sizeof(*rf) || a.atestacion.len != sizeof(*at)) {
+		motivo(f, "petición mal formada");
+		return -EINVAL;
+	}
+	b = kcalloc(5, sizeof(*b), GFP_KERNEL);
+	rf = kzalloc(sizeof(*rf), GFP_KERNEL);
+	at = kzalloc(sizeof(*at), GFP_KERNEL);
+	validos = kcalloc(32, 32, GFP_KERNEL);
+	apr = leer_de_usuario(&a.aprobaciones, 32 * SL_TAM_APROBACION);
+	rc = !b || !rf || !at || !validos ? -ENOMEM : IS_ERR(apr) ? PTR_ERR(apr) :
+	     copy_from_user(rf, u64_to_user_ptr(a.reto.ptr), sizeof(*rf)) ||
+	     copy_from_user(at, u64_to_user_ptr(a.atestacion.ptr), sizeof(*at)) ? -EFAULT :
+	     blob_de_usuario(&a.k_pub_o, &b[0]) ?: blob_de_usuario(&a.d_pub_o, &b[1]) ?:
+	     blob_de_usuario(&a.d_crea_o, &b[2]) ?: blob_de_usuario(&a.k_crea_o, &b[3]) ?:
+	     blob_de_usuario(&a.d_pub, &b[4]);
+	if (rc) {
+		motivo(f, "petición mal formada");
+		goto libre;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	/* 1. El reto es de este dispositivo y para esa K. */
+	mac_reto(rf, mac);
+	if (crypto_memneq(mac, rf->mac, 32) || sl_nombre_de_publica(&b[0], nombre) ||
+	    crypto_memneq(nombre, rf->nombre_k, 34)) {
+		motivo(f, "ese reto no lo ha puesto este dispositivo, o no es para esa K");
+		rc = -EKEYREJECTED;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	/* 2. Su atestación (de quien envía: sin destinatario). */
+	signet_pcrs_fase(&fase);
+	nvalidos = sl_estados_aprobados(t, &signet_autoridad, apr, a.aprobaciones.len,
+					validos, 32);
+	sl_datos_atestacion(rf->r.nonce, a.nivel_o, &b[1], NULL, datos);
+	rc = sl_comprobar_atestacion(t, &rf->r, &b[0], &b[1], &b[2], &b[3], &fase,
+				     (const u8 (*)[32])validos, nvalidos, datos, at);
+	if (rc) {
+		tpm_cerrar(t, chip);
+		motivo(f, "%s", explicar_tpm(rc));
+		rc = -EKEYREJECTED;
+		goto fin;
+	}
+	/* 3. Ni él ni este dispositivo están revocados. */
+	rc = revocaciones(f, t, &b[4], &b[1]);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		rc = -EKEYREVOKED;
+		goto fin;
+	}
+	if (sl_id_dispositivo(&b[1], id)) {
+		rc = -EINVAL;
+		goto fin;
+	}
+	memcpy(f->par_id, id, sizeof(id));
+	f->par_hasta = jiffies + 60 * HZ;
+	f->hay_par = true;
+	motivo(f, "quien envía (%s) es un dispositivo Signet (nivel %s) y no está revocado",
+	       id, a.nivel_o == SIGNET_NIVEL_N2 ? "N2" : a.nivel_o == SIGNET_NIVEL_N1 ? "N1" : "N3");
+fin:
+	mutex_unlock(&global);
+libre:
+	if (!IS_ERR_OR_NULL(apr))
+		kvfree(apr);
+	kfree(validos);
 	kfree(at);
 	kfree(rf);
 	kfree(b);
@@ -912,20 +1035,18 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	struct signet_transferir ta = { 0 };
 	struct signet_copiar a;
 	size_t ncopia = SL_TAM_COPIA;
-	u8 registro[SL_TAM_REGISTRO];
 	struct sl_blob *kb = NULL;
 	struct reto_firmado *rf = NULL;
 	struct sl_atestacion *at = NULL;
 	struct sl_blob *b = NULL;	/* k_pub_b, d_pub_b, d_crea_b, k_crea_b, d_pub, d_priv */
 	u8 (*validos)[32] = NULL;
-	u8 *apr = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
-	u8 clave[64], mac[32], nombre[34], datos[32];
-	struct { u8 lic[512]; u8 copia[SL_TAM_PRESTAMO]; } *buf = NULL;
-	u8 *lic, *copia;
+	u8 *apr = NULL, reglas[SIGNET_TAM_REGLAS];
+	u8 mac[32], nombre[34], datos[32];
+	struct { u8 lic[512]; u8 copia[SL_TAM_PRESTAMO]; u8 registro[SL_TAM_REGISTRO]; } *buf = NULL;
+	u8 *lic, *copia, *registro;
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
 	struct sl_pcrs fase;
-	size_t nclave = 0;
 	int nvalidos;
 	long rc;
 
@@ -946,6 +1067,7 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
 	lic = buf ? buf->lic : NULL;
 	copia = buf ? buf->copia : NULL;
+	registro = buf ? buf->registro : NULL;
 	apr = leer_de_usuario(&a.aprobaciones, 32 * SL_TAM_APROBACION);
 	rc = !b || !rf || !at || !validos || !buf ? -ENOMEM : IS_ERR(apr) ? PTR_ERR(apr) :
 	     copy_from_user(rf, u64_to_user_ptr(a.reto.ptr), sizeof(*rf)) ||
@@ -997,7 +1119,8 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	signet_pcrs_fase(&fase);
 	nvalidos = sl_estados_aprobados(t, &signet_autoridad, apr, a.aprobaciones.len,
 					validos, 32);
-	sl_datos_atestacion(rf->r.nonce, a.nivel_b, &b[1], datos);
+	/* B atestiguó para esta llave (la comprobó antes): su ID va en los datos. */
+	sl_datos_atestacion(rf->r.nonce, a.nivel_b, &b[1], &b[4], datos);
 	rc = sl_comprobar_atestacion(t, &rf->r, &b[0], &b[1], &b[2], &b[3], &fase,
 				     (const u8 (*)[32])validos, nvalidos, datos, at);
 	if (rc) {
@@ -1026,9 +1149,6 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	else
 		rc = sl_copiar_para(t, secreto, &b[4], &b[5], lic, a.licencia.len, reglas,
 				    SIGNET_TAM_REGLAS, &b[1], nombre, (u8)a.nivel_b, copia);
-	(void)et;
-	(void)clave;
-	(void)nclave;
 	tpm_cerrar(t, chip);
 	if (rc) {
 		motivo(f, "%s: %s", transferir ? (ta.tipo == SL_VENTA ? "vender" : "prestar") :
@@ -1038,7 +1158,7 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 	}
 	rc = blob_a_usuario_bytes(&a.copia, copia, ncopia);
 	if (!rc && transferir)
-		rc = blob_a_usuario_bytes(&ta.registro, registro, sizeof(registro));
+		rc = blob_a_usuario_bytes(&ta.registro, registro, SL_TAM_REGISTRO);
 	ta.c = a;
 	if (!rc && (transferir ? copy_to_user(arg, &ta, sizeof(ta)) : copy_to_user(arg, &a, sizeof(a))))
 		rc = -EFAULT;
@@ -1952,6 +2072,9 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case SIGNET_IOC_INTERMEDIOS:
 		rc = op_intermedios(f, p);
+		break;
+	case SIGNET_IOC_COMPROBAR:
+		rc = op_comprobar(f, p);
 		break;
 	case SIGNET_IOC_REVOCACIONES:
 		rc = op_revocaciones(f, p);

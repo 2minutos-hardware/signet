@@ -37,10 +37,27 @@ trap 'parar $PL; parar $PB; parar $PR; parar $PN' EXIT
 titulo() { echo; echo "━━━ $* ━━━"; }
 debe_fallar() { if "$@"; then echo "  ‼ ERROR: esto debería haber fallado"; exit 1; else echo "  ✓ ha fallado, como debía"; fi; }
 hsm() { sha256sum "$D/master/hsm/clave_contenido" | cut -c1-64; }
+# Atestación en los dos sentidos: quien va a recibir (B) le pone un reto a
+# quien envía (L, por defecto la llave); L lo resuelve; B lo comprueba (que
+# es Signet y que no está revocado) y solo entonces atestigua, para L.
+#   atestar_para PUERTO_B DIR_B RETO_DE_L SALIDA NIVEL [PUERTO_L DIR_L] [-L LISTA]
+# (-L: la lista para B; LISTA_ENVIA: la lista para L, si ya ha visto alguna)
+atestar_para() {
+  local pb=$1 db=$2 reto=$3 sal=$4 nivel=$5 pl=${6:-$PL} dl=${7:-$D/L} le=()
+  shift 7 2>/dev/null || shift $#
+  [ -n "${LISTA_ENVIA:-}" ] && le=(-L "$LISTA_ENVIA")
+  $N - reto "$dl" "$D/reto_para_envia.bin" >/dev/null
+  arranque "$pl" "$D/tpm_$(basename "$dl")"
+  $N "$pl" arrancar "$dl" "${le[@]}" -a "$D/reto_para_envia.bin" 1 "$D/atest_envia.bin" >/dev/null
+  arranque "$pb" "$D/tpm_$(basename "$db")"
+  $N "$pb" arrancar "$db" "$@" -A "$reto" "$nivel" "$sal" "$D/reto_para_envia.bin" "$dl" \
+    "$D/atest_envia.bin" 1
+}
 
 titulo "1. Dos dispositivos del mismo dueño: L (la llave) y B"
 $A aprobar --clave "$AUTORIDAD" --version 1 --suceso uki-v1 --suceso enter-initrd -o "$D/v1.apr"
 arranque $PL "$D/tpm_L"; $N $PL aprovisionar "$D/L" "$D/v1.apr"
+$N $PL identidad "$D/L" >/dev/null
 arranque $PB "$D/tpm_B"; $N $PB aprovisionar "$D/B" "$D/v1.apr"
 echo "  Ana pone el PIN de su llave (hará falta para emparejar, prestar y vender):"
 arranque $PL "$D/tpm_L"; $N $PL arrancar "$D/L" -P 2468 | grep -v "^  ("
@@ -79,8 +96,8 @@ debe_fallar $N $PB arrancar "$D/B" -l "$D/licencia.bin" "$D/reglas.bin"
 titulo "3. Emparejar: L comprueba que B es un dispositivo Signet de verdad"
 $N $PB identidad "$D/B"
 $N - reto "$D/B" "$D/reto.bin"
-arranque $PB "$D/tpm_B"
-$N $PB arrancar "$D/B" -a "$D/reto.bin" 1 "$D/atestacion.bin" | grep -v "^  ("
+echo "  B comprueba antes a la llave (atestación en los dos sentidos) y atestigua para ella:"
+atestar_para $PB "$D/B" "$D/reto.bin" "$D/atestacion.bin" 1 | grep -v "^  (\|^S desp\|^fase"
 arranque $PL "$D/tpm_L"
 $N $PL arrancar "$D/L" -e "$D/reto.bin" "$D/B" 1 "$D/atestacion.bin" \
   "$D/licencia.bin" "$D/reglas.bin" "$D/licencia_B.bin" | grep -v "^  ("
@@ -106,8 +123,7 @@ debe_fallar $N $PL arrancar "$D/L" -e "$D/reto.bin" "$D/B_cambiada" 1 "$D/atesta
 
 titulo "7. ATAQUE: B dice ser N3 y el lanzamiento exige N2"
 $N - reto "$D/B" "$D/reto3.bin"
-arranque $PB "$D/tpm_B"
-$N $PB arrancar "$D/B" -a "$D/reto3.bin" 0 "$D/atestacion3.bin" >/dev/null
+atestar_para $PB "$D/B" "$D/reto3.bin" "$D/atestacion3.bin" 0 >/dev/null
 arranque $PL "$D/tpm_L"
 debe_fallar $N $PL arrancar "$D/L" -e "$D/reto3.bin" "$D/B" 0 "$D/atestacion3.bin" \
   "$D/licencia.bin" "$D/reglas.bin" "$D/robada.bin"
@@ -135,8 +151,7 @@ titulo "10. Sin recibo (dispositivo perdido) solo se puede unas pocas veces"
 echo "  (si no, emparejar y desemparejar sin devolver daría copias sin límite)"
 for i in 1 2 3 4 5; do
   $N - reto "$D/B" "$D/reto_$i.bin" >/dev/null
-  arranque $PB "$D/tpm_B"
-  $N $PB arrancar "$D/B" -a "$D/reto_$i.bin" 1 "$D/atest_$i.bin" >/dev/null
+  atestar_para $PB "$D/B" "$D/reto_$i.bin" "$D/atest_$i.bin" 1 >/dev/null
   arranque $PL "$D/tpm_L"
   $N $PL arrancar "$D/L" -e "$D/reto_$i.bin" "$D/B" 1 "$D/atest_$i.bin" \
     "$D/licencia.bin" "$D/reglas.bin" "$D/copia_$i.bin" >/dev/null
@@ -154,10 +169,9 @@ mkdir -p "$D/R" "$D/tpm_R"
 "$N2/fabricar_tpm.sh" "$D/tpm_R" >/dev/null
 arranque $PR "$D/tpm_R"; $N $PR aprovisionar "$D/R" "$D/v1.apr" >/dev/null
 $N $PR identidad "$D/R" >/dev/null
-atestar_r() {   # reto de la llave L para R, y la atestación de R
+atestar_r() {   # reto de la llave (L, o la dada) para R, y la atestación de R para ella
   $N - reto "$D/R" "$D/reto_r.bin" >/dev/null
-  arranque $PR "$D/tpm_R"
-  $N $PR arrancar "$D/R" -a "$D/reto_r.bin" 1 "$D/atest_r.bin" >/dev/null
+  atestar_para $PR "$D/R" "$D/reto_r.bin" "$D/atest_r.bin" 1 "$@" >/dev/null
 }
 transferir() {   # tipo milisegundos salida
   arranque $PL "$D/tpm_L"
@@ -230,8 +244,7 @@ debe_fallar $N $PL arrancar "$D/L" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" 
 
 titulo "17. PIN: sin él, o equivocado, la llave no empareja; tres fallos la bloquean"
 $N - reto "$D/B" "$D/reto_p.bin" >/dev/null
-arranque $PB "$D/tpm_B"
-$N $PB arrancar "$D/B" -a "$D/reto_p.bin" 1 "$D/atest_p.bin" >/dev/null
+atestar_para $PB "$D/B" "$D/reto_p.bin" "$D/atest_p.bin" 1 >/dev/null
 arranque $PL "$D/tpm_L"
 echo "  Emparejar sin PIN:"
 SIGNET_PIN= debe_fallar $N $PL arrancar "$D/L" -e "$D/reto_p.bin" "$D/B" 1 "$D/atest_p.bin" \
@@ -248,6 +261,7 @@ titulo "18. Ana pierde su llave: con su frase, la tienda le devuelve lo que sigu
 mkdir -p "$D/N" "$D/tpm_N"
 "$N2/fabricar_tpm.sh" "$D/tpm_N" >/dev/null
 arranque $PN "$D/tpm_N"; $N $PN aprovisionar "$D/N" "$D/v1.apr" >/dev/null
+$N $PN identidad "$D/N" >/dev/null
 python3 - "$D/N" <<'PY2'
 import sys
 from signet import formato
@@ -300,7 +314,7 @@ echo "  ATAQUE: una lista que no ha firmado la tienda:"
 arranque $PN "$D/tpm_N"
 debe_fallar $N $PN arrancar "$D/N" -L "$D/lista_falsa.sgl"
 echo "  La llave nueva de Ana se niega a vender a la llave robada de Luis (R):"
-atestar_r
+LISTA_ENVIA="$D/lista2.sgl" atestar_r $PN "$D/N"
 arranque $PN "$D/tpm_N"
 debe_fallar $N $PN arrancar "$D/N" -L "$D/lista2.sgl" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
   "$D/rec.bin" "$D/reglas2.bin" venta 0 "$D/a_robada.bin"
@@ -314,11 +328,26 @@ debe_fallar $N $PN arrancar "$D/N" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" 
   "$D/rec.bin" "$D/reglas2.bin" venta 0 "$D/a_robada.bin"
 echo "  Con la lista, a un dispositivo que no está revocado (B), la llave sí copia:"
 $N - reto "$D/B" "$D/reto_b2.bin" >/dev/null
-arranque $PB "$D/tpm_B"
-$N $PB arrancar "$D/B" -a "$D/reto_b2.bin" 1 "$D/atest_b2.bin" >/dev/null
+LISTA_ENVIA="$D/lista2.sgl" atestar_para $PB "$D/B" "$D/reto_b2.bin" "$D/atest_b2.bin" 1 $PN "$D/N" >/dev/null
 arranque $PN "$D/tpm_N"
 $N $PN arrancar "$D/N" -L "$D/lista2.sgl" -e "$D/reto_b2.bin" "$D/B" 1 "$D/atest_b2.bin" \
   "$D/rec.bin" "$D/reglas2.bin" "$D/copia_b2.bin" | grep -v "^  (\|^S desp\|^fase"
+echo "  ATAQUE: la llave vieja de Ana (L, revocada al recuperar), que nunca ha visto la"
+echo "  lista, intenta copiar a B; B tiene la lista y no atestigua para ella:"
+$N - reto "$D/B" "$D/reto_lb.bin" >/dev/null
+debe_fallar atestar_para $PB "$D/B" "$D/reto_lb.bin" "$D/atest_lb.bin" 1 $PL "$D/L" -L "$D/lista2.sgl"
+echo "  ATAQUE: B atestigua, para N, el reto de la llave L; alguien se lo pasa a L:"
+LISTA_ENVIA="$D/lista2.sgl" atestar_para $PB "$D/B" "$D/reto_lb.bin" "$D/atest_para_n.bin" 1 \
+  $PN "$D/N" -L "$D/lista2.sgl" >/dev/null
+arranque $PL "$D/tpm_L"
+debe_fallar $N $PL arrancar "$D/L" -e "$D/reto_lb.bin" "$D/B" 1 "$D/atest_para_n.bin" \
+  "$D/licencia.bin" "$D/reglas.bin" "$D/robada.bin"
+echo "  ATAQUE: o una atestación de B sin destinatario (la que se da al enviar):"
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/B" -L "$D/lista2.sgl" -a "$D/reto_lb.bin" 1 "$D/atest_sin.bin" >/dev/null
+arranque $PL "$D/tpm_L"
+debe_fallar $N $PL arrancar "$D/L" -e "$D/reto_lb.bin" "$D/B" 1 "$D/atest_sin.bin" \
+  "$D/licencia.bin" "$D/reglas.bin" "$D/robada.bin"
 echo "  Y R, en cuanto ve la lista, deja de hacer operaciones de propiedad:"
 $N - reto "$D/R" "$D/reto_r2.bin" >/dev/null
 arranque $PR "$D/tpm_R"
@@ -334,7 +363,12 @@ $N $PB aprovisionar "$D/X" "$D/v1.apr" >/dev/null
 cp "$D/B/identidad.der" "$D/X/"
 $N - reto "$D/X" "$D/reto_x.bin"
 arranque $PB "$D/tpm_B"
-$N $PB arrancar "$D/X" -a "$D/reto_x.bin" 1 "$D/atestacion_x.bin" >/dev/null
+$N - reto "$D/L" "$D/reto_para_envia.bin" >/dev/null
+arranque $PL "$D/tpm_L"
+$N $PL arrancar "$D/L" -a "$D/reto_para_envia.bin" 1 "$D/atest_envia.bin" >/dev/null
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/X" -A "$D/reto_x.bin" 1 "$D/atestacion_x.bin" "$D/reto_para_envia.bin" "$D/L" \
+  "$D/atest_envia.bin" 1 >/dev/null
 echo "  (las claves están en un TPM de verdad y la atestación es correcta; pero se"
 echo "   crearon fuera de un arranque aprobado)"
 arranque $PL "$D/tpm_L"

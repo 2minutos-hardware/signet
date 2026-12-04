@@ -145,13 +145,34 @@ struct signet_reto {
 };
 #define SIGNET_IOC_RETO		_IOWR('S', 14, struct signet_reto)
 
-/* B (con S): resuelve el reto y atestigua sus claves, con su nivel real. */
+/*
+ * (con S): resuelve el reto y atestigua sus claves, con su nivel real. Quien
+ * va a recibir (para_otro = 1) solo atestigua para el que acaba de comprobar
+ * con COMPROBAR en este mismo descriptor (en el último minuto), y la
+ * atestación lleva su ID: no vale para nadie más. Quien envía, para_otro = 0.
+ */
 struct signet_atestar {
 	struct signet_blob reto, k_pub, k_priv, d_pub, d_priv;
 	struct signet_blob d_crea, d_ticket, k_crea, k_ticket;
 	struct signet_blob atestacion;	/* salida */
+	__u32 para_otro;
+	__u32 relleno;
 };
 #define SIGNET_IOC_ATESTAR	_IOWR('S', 15, struct signet_atestar)
+
+/*
+ * Quien va a recibir (con S): comprueba a quien envía, con la atestación que
+ * este dio para un reto suyo (RETO de este dispositivo): que es un
+ * dispositivo Signet de verdad y que ni él ni este están revocados.
+ */
+struct signet_comprobar {
+	struct signet_blob reto, k_pub_o, d_pub_o, d_crea_o, k_crea_o, atestacion;
+	struct signet_blob aprobaciones;	/* SGA1 seguidas */
+	struct signet_blob d_pub;		/* la de este dispositivo */
+	__u32 nivel_o;
+	__u32 relleno;
+};
+#define SIGNET_IOC_COMPROBAR	_IOW('S', 24, struct signet_comprobar)
 
 /*
  * L (con S): comprueba la atestación de B (contra un reto suyo y los estados de

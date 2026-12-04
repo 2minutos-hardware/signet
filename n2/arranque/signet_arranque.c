@@ -23,6 +23,10 @@
  *   signet-arranque identidad DIR
  *   signet-arranque reto DIR_B SALIDA
  *   signet-arranque atestar DIR RETO SALIDA
+ *       quien envía: resuelve el reto del que va a recibir y atestigua.
+ *   signet-arranque atestar-para DIR RETO SALIDA DIR_OTRO RETO_DE_ESTE ATEST_OTRO NIVEL_OTRO APROBACIONES
+ *       quien recibe: comprueba a quien envía (su atestación para RETO_DE_ESTE;
+ *       que no está revocado) y solo entonces atestigua, para él.
  *   signet-arranque copiar DIR_L DIR_B RETO ATESTACIÓN NIVEL APROBACIONES LICENCIA REGLAS SALIDA
  *       emparejamiento (SPEC 13): B da su identidad (su EK); la llave L le pone
  *       un reto; B lo resuelve; L comprueba la atestación y le copia una
@@ -458,7 +462,35 @@ static int reto(const char *dir_b, const char *salida)
 	return 0;
 }
 
-static int atestar(const char *dir, const char *ruta_reto, const char *salida)
+static uint8_t *leer_aprobaciones(const char *dir, size_t *n);
+
+/* Quien recibe: comprueba a quien envía (v: DIR_OTRO RETO_DE_ESTE ATEST_OTRO
+ * NIVEL_OTRO APROBACIONES), en este mismo descriptor. */
+static int comprobar(const char *dir, char **v)
+{
+	struct signet_comprobar a = { 0 };
+	size_t m;
+	uint8_t *apr;
+
+	a.reto = blob_de(v[1], NULL);
+	a.k_pub_o = blob_de(v[0], "k.pub");
+	a.d_pub_o = blob_de(v[0], "d.pub");
+	a.d_crea_o = blob_de(v[0], "d.crea");
+	a.k_crea_o = blob_de(v[0], "k.crea");
+	a.atestacion = blob_de(v[2], NULL);
+	a.nivel_o = (uint32_t)atoi(v[3]);
+	apr = leer_aprobaciones(v[4], &m);
+	a.aprobaciones = blob(apr, m);
+	a.d_pub = blob_de(dir, "d.pub");
+	if (ioctl(fd, SIGNET_IOC_COMPROBAR, &a)) {
+		printf("  ✗ %s\n", motivo());
+		return 1;
+	}
+	printf("  ✓ %s\n", motivo());
+	return 0;
+}
+
+static int atestar(const char *dir, const char *ruta_reto, const char *salida, int para_otro)
 {
 	static const char *const n[] = { "k.pub", "k.priv", "d.pub", "d.priv",
 					  "d.crea", "d.ticket", "k.crea", "k.ticket" };
@@ -474,6 +506,8 @@ static int atestar(const char *dir, const char *ruta_reto, const char *salida)
 		(&a.k_pub)[i] = blob(x, m);
 	}
 	a.atestacion = (struct signet_blob){ (uintptr_t)at, 0, sizeof(at) };
+	a.para_otro = (uint32_t)para_otro;
+	a.relleno = 0;
 	if (ioctl(fd, SIGNET_IOC_ATESTAR, &a)) {
 		printf("  ✗ %s\n", motivo());
 		return 1;
@@ -779,7 +813,9 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "reto") && argc == 4)
 		return reto(argv[2], argv[3]);
 	if (!strcmp(argv[1], "atestar") && argc == 5)
-		return atestar(argv[2], argv[3], argv[4]);
+		return atestar(argv[2], argv[3], argv[4], 0);
+	if (!strcmp(argv[1], "atestar-para") && argc == 10)
+		return comprobar(argv[2], argv + 5) || atestar(argv[2], argv[3], argv[4], 1);
 	if (!strcmp(argv[1], "pin") && argc == 3)
 		return poner_pin(argv[2]);
 	if (!strcmp(argv[1], "copiar") && argc == 11) {

@@ -634,8 +634,19 @@ At N2 the device B proves it with its TPM:
    creation data (`creationPCR`), while PCR 11 is in an approved
    `enter-initrd` state, where only the approved initramfs runs. B's module
    signs `TPM2_CertifyCreation` of D_B and of K_B with K_B, with qualifying
-   data `H(nonce || level || device ID)`. The TPM only certifies creation
-   data that it produced itself (creation ticket).
+   data `H(nonce || level || device ID || recipient ID)`. The TPM only
+   certifies creation data that it produced itself (creation ticket).
+
+**In both directions.** Before a device receives anything (a copy, a sale or
+a loan), it checks the sender the same way: the sender answers a challenge
+from the receiver, with 16 zero bytes as recipient ID, and the receiver's
+module verifies that attestation and that neither device is revoked
+(13.6). Only then does the receiver attest, with the sender's device ID as
+recipient ID, so its attestation is valid for that sender and no other. The
+module only produces such an attestation in the same session as a successful
+check of that sender, within a minute, and only once. The sender's module
+computes the qualifying data with its own ID, so an attestation made for
+another key, or one without a recipient, is refused.
 
 The key's challenge travels through untrusted storage (and the key may
 reboot before the answer arrives), so the key authenticates it: it carries
@@ -652,7 +663,7 @@ The key checks:
   creation data is the one given (its hash);
 - that the creation data records only PCR 11, with a value the key accepts
   (the `enter-initrd` state of an approved UKI);
-- both signatures, and the level.
+- both signatures, the level, and that the recipient ID is its own.
 
 A key that root creates after the phase is closed records another PCR 11
 and is refused. At N1 the TA's device
@@ -664,7 +675,8 @@ specified yet. N3 devices cannot be attested, and only receive N3 releases.
 Pairing is local (USB, Bluetooth, NFC or a file), and is confirmed with the
 owner's PIN on the key:
 
-1. B sends its attestation (13.2) and D_B's public key.
+1. The key attests to B, and B checks it (13.2, in both directions); then B
+   sends its attestation for the key and D_B's public key.
 2. The key verifies it and adds B to its table. If the table is full, it
    refuses.
 3. The key signs a pairing record with `T`:
@@ -789,11 +801,12 @@ In the reference module:
     then refuses them if this device is revoked, or if the other device is.
 
   So a revoked device stops being able to receive or give anything as soon
-  as it sees the list, which happens when it buys anything new, and honest
-  keys refuse to pair with it or sell to it. A stolen key that never loads a
-  newer list could still sell, offline, what it had: closing that needs the
-  receiver to check the sender too (mutual attestation), which is not done
-  yet (section 14).
+  as it sees the list, which happens when it buys anything new; honest keys
+  refuse to pair with it or sell to it; and, because the receiver also
+  checks the sender (13.2), a device with the list refuses to receive from a
+  revoked key even if that key never loaded the list. A receiver that has
+  never seen a list as new as the revocation can still be sold to, offline;
+  buying anything new from the store brings it the list.
 
 The reference store (`signet/tienda.py`) keeps `T` as an Ed25519 key derived
 from a 32-byte seed. The phrase is that seed in Crockford base32, 52
@@ -804,8 +817,6 @@ characters plus a check character, in groups of four.
 - Lossy codecs (Opus), and FLAC above 16 bits per sample.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.
-- Mutual attestation in pairing and transfers, so that a device also
-  refuses to receive from a revoked one (13.6).
 - Distribution and revocation of label keys and of device keys.
 - Re-sealing O for PCR 7 changes other than `dbx` (`db`, `KEK`, SBAT
   policy), and for PCR 14 (MOK list) changes.
