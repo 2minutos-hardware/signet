@@ -239,26 +239,57 @@ bits and the three stereo decorrelation modes, with integer arithmetic only.
 
 ## 8. Watermark
 
-Before the audio leaves the secure environment, the player adds a
-spread-spectrum mark derived from its device ID.
+Before the audio leaves the secure environment, the player adds a mark
+derived from its device ID. It is a patchwork in time-frequency tiles: the
+energy of small tiles of the spectrum goes up or down by 1 dB according to
+the device's chips. Because it lives in the energy of wide bands, not in the
+samples, it survives lossy compression, resampling, analogue re-recording and
+changes of speed or tempo of a few per cent; and because the chips depend on
+the frame number, it can be found in any excerpt of the song.
 
-**Sequence (normative).** Sample `i` (counted per channel position, from the
-start of the song) gets the chip `c(i) = +1` if bit `i mod 256` of
-`H("marca" || ID || u32(floor(i / 256)))` is 1, and `−1` otherwise. `ID` is the
-16 ASCII characters of 6.2, and bits are taken most significant first.
+**Chips (normative).** Frame `k` (counted from 0 at the start of the song)
+has 32 chips: bit `t` (0 to 31, most significant bit of the first byte
+first) of `H("signet-marca2" || ID || u32(k))`, where `ID` is the 16 ASCII
+characters of 6.2. A 1 means up, a 0 down.
 
-**Embedding (informative in v0.1).** Every channel of sample `i` gets
-`a(i) · c(i)` added, saturating at the 16-bit limits, where `a(i)` follows the
-loudness of the music: the reference player uses
-`a = mean(|mono|) over the last 1024 samples × 0.004 + 10` (in 16-bit units),
-roughly 43 dB below the music.
+**Embedding (normative).** The audio is analysed with a short-time Fourier
+transform of `N = 2048` samples, hop `H = 1024` and window
+`w(n) = sin(π n / N)`; frame `k` covers samples `[k·H − N, k·H)` of the song
+(zeros before its start). In every frame and channel, bins `24 + 8t` to
+`31 + 8t` (tile `t`; about 0.5 to 6 kHz at 44.1 kHz) are multiplied by
+`10^(±1/20)` according to chip `t`, the frame is resynthesised with the same
+window, and frames are overlap-added. All channels carry the same chips.
+Equivalently, the player adds to the audio the overlap-added difference
+`w · IFFT((g − 1) · FFT(w · x))`. The output may be delayed: the reference
+kernel and TA implementation works in integers, delays the output by `N`
+samples and flushes the last `N` at the end of the song; it matches the
+floating-point reference within one LSB. On the test music the mark sits
+about 27 dB below the music, as a small change of level in narrow bands
+rather than as added noise; whether it is audible has not yet been checked
+by listening tests (section 14).
 
-**Detection (informative).** Correlate the derivative of the recording with
-the derivative of each candidate's sequence over a range of offsets. The
-reference detector reports `z ≈ 320` on the speaker output, `z ≈ 120` after a
-simulated analogue re-recording and `z ≈ 4` on unmarked audio. A commercial
-deployment needs a psychoacoustic model and robustness to lossy compression
-and resampling (section 14).
+**Detection (informative).** Take the log-energy of each tile in the
+recording, remove what changes slowly or is common to all tiles (the music),
+and correlate it with each candidate's chips, searching the offset over the
+whole song and the time scale over ±4 % (speed changes, which also scale
+frequencies, and tempo changes, which do not). `z` is the normalised maximum
+of the correlation. Calibrated on real music, a device that did not play the
+recording reaches `z ≈ 6–7` at most; extrapolating that distribution to a
+million candidate devices gives about 8.3, so the reference detector reports
+a match above `z = 10`.
+
+Results on 30-second excerpts of seven freely licensed recordings (rock,
+orchestra, piano, pop with vocals, jazz, hip hop, electronic;
+`marca/banco.py`): every one is detected (z between 16 and 33) unaltered,
+after a simulated analogue re-recording, MP3 at 64 and 128 kbit/s, AAC
+128 kbit/s, Opus 32 and 64 kbit/s, Vorbis, resampling to 22.05 kHz, a 1 %
+speed change, a 3 % tempo change, cutting the first 10 seconds, equalisation,
+dynamic range compression, downmixing to mono, noise at 20 dB SNR, and MP3
+after re-recording. Averaging two copies from different devices still
+identifies both (z ≥ 14); averaging three identifies all three in 5 of 7
+songs (z 8.6 to 12). Collusion by more devices, and deliberate attacks that
+know the scheme (for example, flattening the energy of each tile), are not
+resisted.
 
 ## 9. Player requirements (all levels)
 
@@ -749,8 +780,9 @@ characters plus a check character, in groups of four.
   policy), and for PCR 14 (MOK list) changes.
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.
-- Watermark robustness to lossy compression, resampling and collusion, and a
-  psychoacoustic model.
+- Listening tests of the watermark and a psychoacoustic model to adapt its
+  strength; resistance to collusion of three or more devices and to attacks
+  that know the scheme.
 - A secure audio path for N1 on real hardware, and Bluetooth at N2.
 
 ## 15. Test vectors
@@ -770,9 +802,10 @@ The same release in FLAC (flag bit 2 set):
 oaep_label = "66824ac4a19fcaf9df290e9a42a0f3d9" || 0x00
 ```
 
-Watermark sequence for `ID = "0123456789abcdef"`: block 0 is
-`H("marca0123456789abcdef" || 00000000)`, which starts `77af6c67…`. So the
-first eight chips are `−1 +1 +1 +1 −1 +1 +1 +1`.
+Watermark chips for `ID = "0123456789abcdef"`: frame 0 is
+`H("signet-marca2" || "0123456789abcdef" || 00000000)`, which starts
+`82104f46…`. So tiles 0 to 7 go `+1 −1 −1 −1 −1 −1 +1 −1` (in dB: up, down,
+down…).
 
 Phase events: `H("enter-initrd")` =
 `51e6b92f405d1f98d96e3de343d61d420ad6923b25de21d766f9298192f14fed`.

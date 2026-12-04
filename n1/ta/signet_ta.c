@@ -36,6 +36,8 @@ struct sesion {
 	uint32_t canales, frecuencia, mpt, ntramas, siguiente;
 	char id[17];
 	struct sl_marca marca;
+	void *mem_marca;	/* trabajo de la marca (sl_marca_memoria) */
+	uint8_t *cola;		/* el final de la canción que la marca retiene */
 	uint8_t *pcm;
 	bool flac;
 	uint8_t *entrada;	/* copia segura de la trama cifrada (la memoria del
@@ -173,6 +175,12 @@ static void cerrar_cancion(struct sesion *s)
 	if (s->entrada)
 		TEE_Free(s->entrada);
 	s->entrada = NULL;
+	if (s->mem_marca)
+		TEE_Free(s->mem_marca);
+	if (s->cola)
+		TEE_Free(s->cola);
+	s->mem_marca = NULL;
+	s->cola = NULL;
 	if (s->trabajo)
 		TEE_Free(s->trabajo);
 	s->pcm = NULL;
@@ -273,14 +281,17 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 				 (s->flac ? SL_FLAC_MAX_TRAMA(s->canales, s->mpt) :
 					    (size_t)s->mpt * s->canales * 2);
 		s->entrada = TEE_Malloc(s->tam_entrada, TEE_MALLOC_FILL_ZERO);
-		if (!s->pcm || !s->entrada || (s->flac && (!s->trama || !s->trabajo)))
+		s->mem_marca = TEE_Malloc(sl_marca_memoria(s->canales), TEE_MALLOC_FILL_ZERO);
+		s->cola = TEE_Malloc((size_t)SL_MARCA_RETARDO * s->canales * 2, TEE_MALLOC_FILL_ZERO);
+		if (!s->pcm || !s->entrada || !s->mem_marca || !s->cola ||
+		    (s->flac && (!s->trama || !s->trabajo)))
 			res = TEE_ERROR_OUT_OF_MEMORY;
 	}
 	if (res) {
 		cerrar_cancion(s);
 		return res;
 	}
-	sl_marca_iniciar(&s->marca, s->id);
+	sl_marca_iniciar(&s->marca, s->id, s->canales, s->mem_marca);
 	s->siguiente = 0;
 	s->abierta = true;
 	snprintf(linea, sizeof(linea), "SIGNET-DAC: INICIO %u %u %s\n",
@@ -373,10 +384,15 @@ static TEE_Result trama(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 		return TEE_ERROR_MAC_INVALID;
 	}
 	/* s->pcm viene de TEE_Malloc: alineado para s16. */
-	sl_marca_aplicar(&s->marca, (s16 *)(void *)s->pcm, salida / (2 * s->canales),
-			 s->canales);
+	sl_marca_aplicar(&s->marca, (s16 *)(void *)s->pcm, salida / (2 * s->canales));
 	dac_pcm(s->pcm, salida);
 	TEE_MemFill(s->pcm, 0, lleno);
+	if (s->siguiente == s->ntramas - 1) {
+		/* la marca va SL_MARCA_RETARDO muestras por detrás: el final */
+		sl_marca_terminar(&s->marca, (s16 *)(void *)s->cola);
+		dac_pcm(s->cola, (size_t)SL_MARCA_RETARDO * s->canales * 2);
+		TEE_MemFill(s->cola, 0, (size_t)SL_MARCA_RETARDO * s->canales * 2);
+	}
 	s->siguiente++;
 	if (s->siguiente == s->ntramas)
 		dac_linea("SIGNET-DAC: FIN\n");

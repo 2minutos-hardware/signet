@@ -144,9 +144,9 @@
 <section>
   <h2>What the prototype shows</h2>
   <div class="cifras">
-    <div class="cifra"><b>z ≈ 320</b><span>watermark in what reached the speakers</span></div>
-    <div class="cifra"><b>z ≈ 120</b><span>after a simulated analogue re-recording</span></div>
-    <div class="cifra"><b>z ≈ 4</b><span>the original, unmarked</span></div>
+    <div class="cifra"><b>17 of 17</b><span>everyday transformations survived by the watermark on seven real recordings: MP3, Opus, speed changes, cuts…</span></div>
+    <div class="cifra"><b>z ≥ 16</b><span>watermark strength across those tests</span></div>
+    <div class="cifra"><b>z &lt; 7</b><span>for devices that didn't play it (threshold 10)</span></div>
   </div>
   <ul class="lista">
     <li class="si">A song plays only on the device it was sold to, in user space (N3), in a Linux kernel module under Secure Boot (N2) and inside OP-TEE (N1).</li>
@@ -169,7 +169,7 @@
   <ul class="lista">
     <li class="aun">Real hardware, beyond the TPM: the TPM core has run on a laptop's AMD Pluton (its endorsement key verified up to Microsoft's root), but the kernel module and the TEE still run in emulators.</li>
     <li class="aun">Physical attacks on the chips, and a real secure audio path for N1.</li>
-    <li class="aun">Watermark robustness with real music, lossy compression and resampling.</li>
+    <li class="aun">Listening tests of the watermark, and resistance to averaging copies from three or more devices.</li>
     <li class="aun">Bluetooth on N2, and coexistence with desktop sound servers.</li>
   </ul>
 </section>
@@ -189,7 +189,7 @@
   <h2>Next steps</h2>
   <ul class="lista">
     <li>A security review of the <a href="https://github.com/2minutos-hardware/signet/blob/main/SPEC.md">specification (v0.1 draft)</a>.</li>
-    <li>Watermark robustness with real music, lossy compression and resampling.</li>
+    <li>Listening tests of the watermark, and a psychoacoustic model to adapt its strength.</li>
     <li>Real hardware: a mini PC with a firmware TPM, and an Arm board with secure boot, OP-TEE and an audio interface assignable to the secure world.</li>
   </ul>
 </section>

@@ -329,12 +329,15 @@ def cmd_grabar(a):
 
 def cmd_detectar(a):
     pista, fr = audio.leer_wav(a.wav)
+    # Con el original se sabe cuánto dura la canción: el desfase se busca solo ahí.
+    orig = audio.leer_wav(a.original)[0] if a.original else None
     print(f"Buscando marcas en {os.path.basename(a.wav)}:")
     mejor = None
     for d in a.dispositivos:
         disp = _dispositivo(d)
-        z, desfase = marca.puntuacion(pista, disp["id"], desfase_max=fr)
-        hay = z > 6
+        z, desfase = marca.puntuacion(pista, disp["id"],
+                                      muestras_cancion=None if orig is None else len(orig))
+        hay = z > marca.UMBRAL
         print(f"  {disp['nombre']:<14} {disp['id']}  z = {z:6.1f}  {'← MARCA ENCONTRADA' if hay else ''}"
               + (f" (desfase {desfase / fr:.2f} s)" if hay else ""))
         if hay and (mejor is None or z > mejor[0]):
@@ -346,10 +349,9 @@ def cmd_detectar(a):
     if a.original:
         # La marca dice que salió de un dispositivo; esto, que lo que sonó es
         # la canción (y no, por ejemplo, un FLAC mal decodificado con la marca encima).
-        orig, _ = audio.leer_wav(a.original)
         snr = _snr_alineado(pista, orig, fr)
         print(f"Comparada con el original: SNR = {snr:.1f} dB "
-              + ("(es la canción, con la marca)" if snr > 20 else "‼ NO ES LA CANCIÓN"))
+              + ("(es la canción, con la marca)" if snr > 15 else "‼ NO ES LA CANCIÓN"))
 
 
 def _snr_alineado(pista, orig, fr):

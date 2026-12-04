@@ -15,7 +15,7 @@ A song is encrypted **once** at the source. Each purchase only adds a small
 licence: the song key, sealed to the buyer's device so that only that
 device's secure hardware (a TPM or a TEE) can open it. Every device runs the
 same open player, but each one has its own secret, its own "dialect". What
-comes out of the speakers carries an inaudible watermark that identifies the
+comes out of the speakers carries a watermark that identifies the
 device.
 
 > Status: **research prototype.** Almost everything below runs in emulators
@@ -56,9 +56,14 @@ TEE. No level asks the listener to buy a chip.
   encrypted data to the kernel module (N2) or the trusted application (N1),
   and gets back at most a status. Decryption, watermarking and audio output
   happen inside.
-- **Forensic watermark.** A spread-spectrum mark derived from the device ID is
-  added to the output. It survives the simulated analogue re-recording used in
-  the demos (z ≈ 120, against ≈ 4 for unmarked audio).
+- **Forensic watermark.** A mark derived from the device ID is added to the
+  output, as ±1 dB changes in the energy of small time-frequency tiles. Tested
+  on seven freely licensed recordings of different genres, it survives
+  analogue re-recording, MP3 and AAC, Opus down to 32 kbit/s, resampling,
+  1 % speed and 3 % tempo changes, cutting the start, equalisation and noise
+  (z between 16 and 33, against at most ~7 for a device that didn't play it;
+  the threshold is 10). The kernel module and the trusted application add
+  it with integer arithmetic.
 
 ### N2 in more detail
 
@@ -158,8 +163,10 @@ Not shown:
   could make the module skip a revocation step.
 - **A real secure audio path for N1.** The secure UART stands in for an I2S
   interface assigned to the secure world.
-- **Watermark robustness.** Not yet tested with real music, lossy compression
-  or resampling.
+- **Listening tests of the watermark.** It sits about 27 dB below the music,
+  but nobody has yet checked by ear that it is inaudible. It also does not
+  resist averaging copies from three or more devices, or attacks designed
+  against this scheme.
 - **Bluetooth for N2,** and coexistence with desktop sound servers.
 
 ## Repository layout

@@ -30,7 +30,11 @@ def escribir_wav(ruta: str, audio: np.ndarray, frecuencia: int):
 
 
 def cancion_demo(segundos: float = 12.0, fr: int = 44100) -> np.ndarray:
-    """Una pequeña progresión de acordes con melodía, en estéreo."""
+    """Una pequeña progresión de acordes con melodía y percusión, en estéreo.
+
+    Los acordes y la melodía llevan armónicos y hay un charles y una caja
+    suaves: como en la música real, hay energía entre 0,5 y 6 kHz, que es
+    donde va la marca de agua (con tonos puros casi no habría)."""
     t_total = int(segundos * fr)
     audio = np.zeros((t_total, 2))
     acordes = [(220.0, 277.18, 329.63), (196.0, 246.94, 293.66),
@@ -41,7 +45,8 @@ def cancion_demo(segundos: float = 12.0, fr: int = 44100) -> np.ndarray:
     for i, notas in enumerate(acordes):
         t = np.arange(dur_acorde) / fr
         env = np.minimum(1, t * 8) * np.exp(-t * 0.6)
-        s = sum(np.sin(2 * np.pi * f * t) + 0.3 * np.sin(4 * np.pi * f * t) for f in notas)
+        s = sum(sum(np.sin(2 * np.pi * f * h * t) / h ** 1.3 for h in range(1, 13)
+                    if f * h < fr / 2) for f in notas)
         seg = 0.12 * env * s
         audio[i * dur_acorde:(i + 1) * dur_acorde, 0] += seg
         audio[i * dur_acorde:(i + 1) * dur_acorde, 1] += seg * 0.8
@@ -51,7 +56,28 @@ def cancion_demo(segundos: float = 12.0, fr: int = 44100) -> np.ndarray:
             continue
         t = np.arange(dur_nota) / fr
         env = np.minimum(1, t * 30) * np.exp(-t * 3)
-        s = 0.18 * env * (np.sin(2 * np.pi * f * t) + 0.2 * np.sin(6 * np.pi * f * t))
+        s = 0.18 * env * sum(np.sin(2 * np.pi * f * h * t) / h ** 1.5 for h in range(1, 9))
         audio[i * dur_nota:(i + 1) * dur_nota, 0] += s * 0.7
         audio[i * dur_nota:(i + 1) * dur_nota, 1] += s
+    # percusión: charles en cada corchea y caja en los tiempos 2 y 4
+    rng = np.random.default_rng(1)
+    corchea = fr * 60 // 120 // 2
+    for i in range(t_total // corchea):
+        caja = i % 4 == 2
+        n = min(int(fr * (0.15 if caja else 0.05)), t_total - i * corchea)
+        t = np.arange(n) / fr
+        ruido = rng.normal(0, 1, n)
+        if not caja:                                  # charles: solo agudos
+            ruido = np.diff(ruido, prepend=0)
+        golpe = 0.05 * ruido * np.exp(-t * (25 if caja else 60))
+        audio[i * corchea:i * corchea + n] += golpe[:, None] * (0.9, 1.0)
+    # reverberación de sala (ruido con caída exponencial de ~0,8 s), distinta
+    # en cada canal: rellena el espectro como en una grabación de verdad
+    n = int(0.8 * fr)
+    for c in range(2):
+        ir = rng.normal(0, 1, n) * np.exp(-np.arange(n) / fr * 7)
+        ir *= 0.6 / np.sqrt(np.sum(ir ** 2))
+        cola = np.fft.irfft(np.fft.rfft(audio[:, c], 2 * t_total) *
+                            np.fft.rfft(ir, 2 * t_total), 2 * t_total)[:t_total]
+        audio[:, c] += cola
     return np.clip(audio, -1, 1)

@@ -63,7 +63,8 @@ python3 -m signet reproducir demo_salida/cancion_ana.signet \
 |---|---|
 | `signet/formato.py` | El archivo Signet: cabecera, licencia, tramas AES-256-GCM, firma Ed25519 |
 | `signet/tpm.py` | Clave del dispositivo ligada a PCR y desenvolvimiento con política (tpm2-tools) |
-| `signet/marca.py` | Marca de agua de espectro ensanchado y simulación de grabación analógica |
+| `signet/marca.py` | Marca de agua (casillas tiempo-frecuencia), su detector y la simulación de grabación analógica |
+| `marca/` | Banco de pruebas de la marca con música real (`descargar_musica.py`, `banco.py`) |
 | `signet/__main__.py` | Órdenes: `discografica`, `dispositivo`, `masterizar`, `vender`, `reproducir`, `inspeccionar`, `grabar`, `detectar`, `pcr` |
 | `demo.sh` | La demostración completa |
 
@@ -91,7 +92,8 @@ Del proyecto en general (todavía pendientes en todos los niveles):
 - Sin **llave personal**, emparejamiento de varios dispositivos, transferencia
   ni contador antirrepetición para las transferencias.
 - Una sola firma (la discográfica también hace de tienda).
-- La marca de agua es básica: sobrevive a retraso, cambio de volumen, filtrado
-  y ruido, pero no se ha probado contra compresión MP3 ni remuestreo. La
-  canción de prueba es sintética, y con música real la detección será más
-  difícil que el z ≈ 120 de la demo.
+- La marca de agua (casillas tiempo-frecuencia, ±1 dB) aguanta con música
+  real la grabación analógica, MP3, AAC, Opus hasta 32 kbit/s, el remuestreo,
+  cambios de velocidad y tempo de unos pocos por ciento y los recortes
+  (`marca/banco.py`), pero falta comprobar de oído que no se nota, y no
+  aguanta promediar copias de tres dispositivos o más.

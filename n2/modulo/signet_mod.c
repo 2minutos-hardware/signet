@@ -101,6 +101,8 @@ struct signet_fd {
 	s32 *trabajo;		/* FLAC: canales * mpt enteros de 32 bits */
 	s16 *muestras;		/* FLAC: la trama decodificada */
 	struct sl_marca marca;
+	void *mem_marca;	/* trabajo de la marca (sl_marca_memoria) */
+	s16 *cola;		/* el final de la canción que la marca retiene */
 };
 
 #define motivo(f, ...) snprintf((f)->motivo, sizeof((f)->motivo), __VA_ARGS__)
@@ -1497,6 +1499,11 @@ static void liberar_cancion(struct signet_fd *f)
 	kvfree_sensitive(f->muestras, (size_t)f->canales * f->mpt * sizeof(s16));
 	f->trabajo = NULL;
 	f->muestras = NULL;
+	if (f->mem_marca)
+		kvfree_sensitive(f->mem_marca, sl_marca_memoria(f->canales));
+	kvfree_sensitive(f->cola, (size_t)SL_MARCA_RETARDO * f->canales * sizeof(s16));
+	f->mem_marca = NULL;
+	f->cola = NULL;
 	f->abierto = false;
 }
 
@@ -1650,7 +1657,13 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 	rc = abrir_pcm(f, a.tarjeta, a.dispositivo);
 	if (rc)
 		goto fin;
-	sl_marca_iniciar(&f->marca, f->id);
+	f->mem_marca = kvmalloc(sl_marca_memoria(f->canales), GFP_KERNEL);
+	f->cola = kvmalloc_array((size_t)SL_MARCA_RETARDO * f->canales, sizeof(s16), GFP_KERNEL);
+	if (!f->mem_marca || !f->cola) {
+		rc = -ENOMEM;
+		goto fin;
+	}
+	sl_marca_iniciar(&f->marca, f->id, f->canales, f->mem_marca);
 	f->siguiente = 0;
 	f->abierto = true;
 	motivo(f, "sonando (nivel %s, dispositivo %s)", nombres[nivel], f->id);
@@ -1760,8 +1773,14 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 		pcm = (s16 *)(f->buf + 4);
 		nmuestras = ct / (2 * f->canales);
 	}
-	sl_marca_aplicar(&f->marca, pcm, nmuestras, f->canales);
+	sl_marca_aplicar(&f->marca, pcm, nmuestras);
 	rc = a_la_tarjeta(f, pcm, nmuestras);
+	if (!rc && f->siguiente == f->ntramas - 1) {
+		/* la marca va SL_MARCA_RETARDO muestras por detrás: el final */
+		sl_marca_terminar(&f->marca, f->cola);
+		rc = a_la_tarjeta(f, f->cola, SL_MARCA_RETARDO);
+		memzero_explicit(f->cola, (size_t)SL_MARCA_RETARDO * f->canales * sizeof(s16));
+	}
 	if (rc) {
 		motivo(f, "error al escribir en la tarjeta (%zd)", rc);
 		goto borrar;

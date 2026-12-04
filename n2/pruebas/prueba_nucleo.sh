@@ -166,10 +166,10 @@ from signet import audio, marca
 d, idd = sys.argv[1], sys.argv[2]
 pista = audio.de_pcm(open(f"{d}/marcado.pcm", "rb").read(), 2)
 grab = marca.simular_grabacion(pista, 44100)
-z, _ = marca.puntuacion(grab, idd, desfase_max=44100)
-z_otro, _ = marca.puntuacion(grab, "0123456789abcdef", desfase_max=44100)
+z, _ = marca.puntuacion(grab, idd)
+z_otro, _ = marca.puntuacion(grab, "0123456789abcdef")
 print(f"  grabación analógica simulada: z = {z:.1f} con el ID correcto, {z_otro:.1f} con otro")
-assert z > 6 > z_otro
+assert z > marca.UMBRAL > z_otro
 PY
 echo "  ✓ marca encontrada"
 

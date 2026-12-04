@@ -42,8 +42,8 @@ contador. `demo.sh` (N3) sigue pasando entero.
 - con tpm2-tools, el atacante carga D pero sin S no la puede usar (`0x9a2`);
 - si se rebaja el nivel mínimo en las reglas, el TPM no abre la licencia
   (`0x084`);
-- la marca hecha en C la detecta Python tras la grabación simulada (z ≈ 120
-  frente a ≈ 5);
+- la marca hecha en C la detecta Python tras la grabación simulada (z ≈ 13,6
+  frente a ≈ 5,4 con otro ID; umbral 10);
 - un TPM sin certificado de la EK, uno certificado por un fabricante que no
   está entre las raíces y uno con alguien interpuesto en el bus que cambia la
   EK por una clave suya se rechazan, cada uno con su motivo; el mismo TPM sin
@@ -255,7 +255,8 @@ QEMU):
   cifradas, AES-GCM y la salida ALSA.
 - El estreno N2 suena. Lo que llega a los «altavoces» coincide muestra a
   muestra con el original más la marca: z ≈ 318, y ≈ 121 tras la grabación
-  analógica simulada, frente a ≈ 4 en el original.
+  analógica simulada, frente a ≈ 4 en el original (con la marca v1; la v2
+  se describe más abajo).
 - Ataques desde dentro que fallan:
   - `tpm2_unseal` de S tras el cierre;
   - `tpm2_rsadecrypt` con D sin S;
@@ -311,7 +312,7 @@ Resultados de `n2/demo_vm.sh`, con firmware y TPM nuevos:
 | Paso | Resultado |
 |---|---|
 | Arranque de instalación (GRUB y kernel de Canonical) | Registra la MOK; `signet.ko` no carga antes |
-| UKI v1 | Aprovisiona, desprecinta S, suena con la marca (z ≈ 314, y ≈ 118 tras la grabación analógica simulada) |
+| UKI v1 | Aprovisiona, desprecinta S, suena con la marca (marca v1: z ≈ 314, y ≈ 118 tras la grabación analógica simulada) |
 | **Actualización a la UKI v2** (otro initramfs y otro PCR 11) | Con la v1 el sistema convierte la aprobación de la v2. Al arrancar con la v2, **S se abre y la canción comprada suena, sin volver a aprovisionar**, y se aplica la revocación de la v1 |
 | **Volver a la UKI v1** (aprobada y firmada, pero revocada) | `0x126`: el contador NV supera el umbral de su aprobación local |
 | Ataques desde dentro | Fallan todos, como antes. Además, con la firma pública de la autoridad S no sale después del cierre (`0x1c4`) |
@@ -560,8 +561,60 @@ tamaños de bloque y señales que fuerzan cada tipo de subtrama) salen idéntica
 muestra a muestra; unas 3500 tramas dañadas, cortadas o de basura se rechazan sin
 errores de memoria (ASan y UBSan); y 1,4 millones de entradas de libFuzzer no
 lo han roto. En las demos, lo que sale por los altavoces de la VM N2 y por el
-DAC seguro de N1 se compara con el original (`detectar --original`): SNR de
-unos 43 dB, que es la marca de agua. El reproductor N3 decodifica con libFLAC.
+DAC seguro de N1 se compara con el original (`detectar --original`): la
+diferencia es la marca de agua (SNR de unos 23 dB con la marca v2). El
+reproductor N3 decodifica con libFLAC.
+
+## Marca de agua v2
+
+La marca v1 era espectro ensanchado muestra a muestra (±1 por muestra,
+43 dB por debajo de la música). Con música real (siete grabaciones con
+licencia libre, `marca/descargar_musica.py`, y `marca/banco.py`) aguantaba
+la grabación analógica, MP3 y AAC a 128 kbit/s, el remuestreo y el ruido, pero
+**no** un cambio de velocidad del 1 % ni de tempo del 3 % (0 de 7), ni que se
+quitara el principio de la canción (0 de 7: buscaba la marca desde la
+primera muestra), ni Opus a 32 kbit/s (1 de 7). Una secuencia por muestra se
+desincroniza en cuanto el tiempo se estira.
+
+La v2 (SPEC §8) es un patchwork en casillas tiempo-frecuencia: en cada trama
+de la STFT (2048 muestras, salto 1024), 32 casillas de 8 bins entre ~0,5 y
+~6 kHz suben o bajan 1 dB según chips SHA-256 del ID y del número de trama. La
+detección mide la energía de las casillas, le quita la música y la
+correlaciona con los chips, buscando el desfase en toda la canción y la
+escala de tiempo (±4 %, velocidad y tempo). Resultados (umbral z = 10):
+
+| Ataque (7 canciones, 30 s) | v1 | v2 (z mínimo) |
+|---|---|---|
+| ninguno, grabación analógica, MP3 128k, AAC, Vorbis, ecualizador, compresor, mono | 7/7 | 7/7 (23,9) |
+| MP3 64k | 6/7 | 7/7 (20,4) |
+| Opus 32k | 1/7 | 7/7 (17,1) |
+| velocidad +1 %, tempo +3 % | 0/7 | 7/7 (23,5) |
+| sin los 10 primeros segundos | 0/7 | 7/7 (21,0) |
+| ruido a 20 dB | 7/7 | 7/7 (16,4) |
+| colusión de 2 / 3 copias | 7/7 / 7/7 | 7/7 (13,9) / 5/7 (8,6) |
+
+El umbral sale de calibrar con 144 IDs ajenos sobre música real: el máximo
+por ID sigue una distribución de Gumbel (media 5,8, desviación 0,24, máximo
+6,6); con un millón de candidatos se esperaría como mucho ~8,3. La colusión
+de la v1 aguantaba mejor, pero con su umbral de 6 un millón de candidatos
+daría falsos positivos.
+
+En el kernel y la TA, `signet_marca.c` hace lo mismo con enteros: FFT de 2048
+puntos en coma fija (dos canales por FFT, uno como parte real y otro como
+imaginaria, porque las ganancias son reales y simétricas), la tabla de senos
+generada por `generar_seno.py`, y un retardo de 2048 muestras (46 ms) que se
+vacía al acabar la canción. Coincide con la referencia en Python a ±1 LSB
+(`n2/pruebas/prueba_marca.py`, en Actions). Cuesta dos FFT por cada 1024
+muestras y par de canales; la memoria es de 12 KB por canal más 16 KB.
+
+La canción sintética de la demo tenía solo tonos puros, y en las casillas
+casi no había energía que modular: se le han añadido armónicos, percusión y
+reverberación, como en una grabación de verdad.
+
+Pendiente: escucharla (está a unos 27 dB por debajo de la música, como un
+cambio de nivel de bandas estrechas; las muestras para comparar se generan en
+`marca/escuchar/`), un modelo psicoacústico que ajuste la fuerza, y la
+colusión de tres o más dispositivos.
 
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 

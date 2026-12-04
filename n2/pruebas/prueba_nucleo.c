@@ -667,17 +667,23 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(argv[2], "marca") && argc == 5) {
 		static struct sl_marca m;
-		s16 buf[4096];
+		static s16 buf[4096 * 8], cola[SL_MARCA_RETARDO * 8];
 		unsigned int canales = (unsigned int)atoi(argv[4]);
+		void *mem;
 		size_t n;
 
-		if (strlen(argv[3]) != 16 || !canales)
+		if (strlen(argv[3]) != 16 || canales < 1 || canales > 8)
 			return 1;
-		sl_marca_iniciar(&m, argv[3]);
-		while ((n = fread(buf, 2 * canales, 4096 / canales, stdin)) > 0) {
-			sl_marca_aplicar(&m, buf, n, canales);
+		mem = malloc(sl_marca_memoria(canales));
+		if (!mem)
+			return 1;
+		sl_marca_iniciar(&m, argv[3], canales, mem);
+		while ((n = fread(buf, 2 * canales, 4096, stdin)) > 0) {
+			sl_marca_aplicar(&m, buf, n);
 			fwrite(buf, 2 * canales, n, stdout);
 		}
+		sl_marca_terminar(&m, cola);
+		fwrite(cola, 2 * canales, SL_MARCA_RETARDO, stdout);
 		return 0;
 	}
 	fprintf(stderr, "orden desconocida\n");
