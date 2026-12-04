@@ -4,8 +4,9 @@
  * real (por ejemplo, /sys/kernel/security/tpm0/binary_bios_measurements de la
  * VM):
  *
- *   prueba_registro REGISTRO PCR                 repite el PCR y muestra dbx
- *   prueba_registro REGISTRO 7 DBX_NUEVO         PCR 7 previsto con ese dbx
+ *   prueba_registro REGISTRO PCR                 repite el PCR y muestra PK, KEK, db, dbx
+ *   prueba_registro REGISTRO 7 VAR=ARCHIVO...    PCR 7 previsto con esas variables
+ *                                                (VAR: PK, KEK, db o dbx)
  *   prueba_registro - politica K.PUB PCR7 PCR14  política de O (hex)
  */
 #include <openssl/evp.h>
@@ -53,11 +54,12 @@ static void de_hex(const char *s, u8 *b, size_t n)
 
 int main(int argc, char **argv)
 {
-	const u8 *medido;
-	size_t n, ndbx = 0, nmedido;
-	u8 v[32], *reg, *dbx = NULL;
-	int rc;
+	struct sl_var_sb medidas[SL_VARS_SB], nuevas[SL_VARS_SB];
+	size_t n;
+	u8 v[32], *reg;
+	int rc, i, k;
 
+	memset(nuevas, 0, sizeof(nuevas));
 	if (argc == 6 && !strcmp(argv[2], "politica")) {
 		u8 nombre[34], p7[32], p14[32], *pub;
 
@@ -74,16 +76,29 @@ int main(int argc, char **argv)
 	if (argc < 3)
 		return 2;
 	reg = leer(argv[1], &n);
-	if (argc > 3)
-		dbx = leer(argv[3], &ndbx);
-	rc = sl_registro_pcr(reg, n, (unsigned int)atoi(argv[2]), dbx, ndbx, v,
-			     &medido, &nmedido);
+	for (i = 3; i < argc; i++) {
+		const char *igual = strchr(argv[i], '=');
+		size_t nd;
+
+		for (k = 0; igual && k < SL_VARS_SB; k++)
+			if (strlen(sl_nombres_sb[k]) == (size_t)(igual - argv[i]) &&
+			    !strncmp(argv[i], sl_nombres_sb[k], (size_t)(igual - argv[i])))
+				break;
+		if (!igual || k == SL_VARS_SB) {
+			fprintf(stderr, "%s: hace falta VAR=ARCHIVO (PK, KEK, db o dbx)\n", argv[i]);
+			return 2;
+		}
+		nuevas[k].datos = leer(igual + 1, &nd);
+		nuevas[k].n = nd;
+	}
+	rc = sl_registro_pcr(reg, n, (unsigned int)atoi(argv[2]), nuevas, v, medidas);
 	if (rc) {
 		fprintf(stderr, "registro no válido (%d)\n", rc);
 		return 1;
 	}
 	hex(v, 32);
-	fprintf(stderr, "dbx medido: %zu bytes%s\n", nmedido,
-		medido ? "" : " (no hay evento de dbx)");
+	for (k = 0; k < SL_VARS_SB; k++)
+		fprintf(stderr, "%s medido: %zu bytes%s\n", sl_nombres_sb[k], medidas[k].n,
+			medidas[k].datos ? "" : " (no hay evento)");
 	return 0;
 }

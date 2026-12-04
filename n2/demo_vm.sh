@@ -145,8 +145,9 @@ echo sin-salida > "$C/simular_systemd"
 vm arranque_alterado.sh
 rm -f "$C/simular_systemd"
 
-titulo "14. La plataforma revoca la UKI v1 en dbx; antes de reiniciar, el módulo vuelve a sellar S"
+titulo "14. La plataforma revoca la UKI v1 en dbx y añade una CA nueva a db; antes de reiniciar, el módulo vuelve a sellar S"
 "$VM/revocar_en_dbx.sh" "$U/uki_v1.efi" "$C/dbx_uki_v1.auth"
+"$VM/anadir_a_db.sh" "$C/db_ca_nueva.auth"
 vm actualizar_dbx.sh
 
 titulo "15. Arranque tras la actualización: el PCR 7 ha cambiado, y S se abre con el O previsto"

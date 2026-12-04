@@ -7,12 +7,19 @@
 #define ALG_SHA256			0x000B
 #define MAX_ALGS			8
 
-/* d719b2cb-3d3a-4596-a3bc-dad00e67656f, con los tres primeros campos en
+/* d719b2cb-3d3a-4596-a3bc-dad00e67656f (db, dbx) y 8be4df61-93ca-11d2-aa0d-
+ * 00e098032b8c (variables globales: PK, KEK), con los tres primeros campos en
  * little-endian, como un EFI_GUID en memoria. */
-const u8 sl_guid_db[16] = {
+static const u8 guid_db[16] = {
 	0xcb, 0xb2, 0x19, 0xd7, 0x3a, 0x3d, 0x96, 0x45,
 	0xa3, 0xbc, 0xda, 0xd0, 0x0e, 0x67, 0x65, 0x6f,
 };
+static const u8 guid_global[16] = {
+	0x61, 0xdf, 0xe4, 0x8b, 0xca, 0x93, 0xd2, 0x11,
+	0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c,
+};
+const char *const sl_nombres_sb[SL_VARS_SB] = { "PK", "KEK", "db", "dbx" };
+static const u8 *const guids_sb[SL_VARS_SB] = { guid_global, guid_global, guid_db, guid_db };
 
 static u16 le16(const u8 *p)
 {
@@ -37,47 +44,67 @@ static void pon_le64(u8 *p, u64 v)
 		p[i] = (u8)(v >> (8 * i));
 }
 
-/* ¿Es `ev` (UEFI_VARIABLE_DATA) la variable dbx del GUID de db? */
-static int es_dbx(const u8 *ev, size_t n, const u8 **datos, size_t *ndatos)
+/* El nombre de la variable `i` en UTF-16LE, en `b`; devuelve los caracteres. */
+static size_t nombre_utf16(int i, u8 *b)
 {
-	u64 nnombre, nd;
+	const char *c = sl_nombres_sb[i];
+	size_t k;
 
-	if (n < 32 || memcmp(ev, sl_guid_db, 16))
-		return 0;
+	for (k = 0; c[k]; k++) {
+		b[2 * k] = (u8)c[k];
+		b[2 * k + 1] = 0;
+	}
+	return k;
+}
+
+/* ¿Es `ev` (UEFI_VARIABLE_DATA) una de las variables de Secure Boot? */
+static int es_var_sb(const u8 *ev, size_t n, const u8 **datos, size_t *ndatos)
+{
+	u8 nombre[8];
+	u64 nnombre, nd;
+	int i;
+
+	if (n < 32)
+		return -1;
 	nnombre = le64(ev + 16);
 	nd = le64(ev + 24);
-	if (nnombre != 3 || n != 32 + 6 + nd ||
-	    memcmp(ev + 32, "d\0b\0x\0", 6))
-		return 0;
-	*datos = ev + 38;
-	*ndatos = (size_t)nd;
-	return 1;
+	for (i = 0; i < SL_VARS_SB; i++) {
+		size_t k = nombre_utf16(i, nombre);
+
+		if (!memcmp(ev, guids_sb[i], 16) && nnombre == k && n == 32 + 2 * k + nd &&
+		    !memcmp(ev + 32, nombre, 2 * k)) {
+			*datos = ev + 32 + 2 * k;
+			*ndatos = (size_t)nd;
+			return i;
+		}
+	}
+	return -1;
 }
 
 /*
- * Resumen del evento de dbx con otros datos: SHA-256 de todo el
+ * Resumen del evento de la variable `i` con unos datos: SHA-256 de todo el
  * UEFI_VARIABLE_DATA (GUID, longitudes, nombre y datos), como mide el firmware
  * las variables de configuración de Secure Boot.
  */
-static int resumen_dbx(const u8 *dbx, size_t ndbx, u8 resumen[32])
+static int resumen_var(int i, const u8 *datos, size_t nd, u8 resumen[32])
 {
-	static u8 b[64 * 1024];		/* dbx de Microsoft: unos 21 KB */
-	static const u8 nombre[6] = { 'd', 0, 'b', 0, 'x', 0 };
+	static u8 b[128 * 1024];	/* dbx de Microsoft: unos 30 KB */
+	size_t k;
 
-	if (ndbx > sizeof(b) - 38)
+	if (nd > sizeof(b) - 40)
 		return -E2BIG;
-	memcpy(b, sl_guid_db, 16);
-	pon_le64(b + 16, 3);
-	pon_le64(b + 24, ndbx);
-	memcpy(b + 32, nombre, 6);
-	memcpy(b + 38, dbx, ndbx);
-	sl_sha256(b, 38 + ndbx, resumen);
+	memcpy(b, guids_sb[i], 16);
+	k = nombre_utf16(i, b + 32);
+	pon_le64(b + 16, k);
+	pon_le64(b + 24, nd);
+	memcpy(b + 32 + 2 * k, datos, nd);
+	sl_sha256(b, 32 + 2 * k + nd, resumen);
 	return 0;
 }
 
 int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
-		    const u8 *dbx, size_t ndbx, u8 valor[32],
-		    const u8 **dbx_medido, size_t *ndbx_medido)
+		    const struct sl_var_sb *nuevas, u8 valor[32],
+		    struct sl_var_sb *medidas)
 {
 	u16 alg[MAX_ALGS], tam[MAX_ALGS];
 	u32 nalgs, i, tipo, cuenta, tam_ev, ind;
@@ -86,10 +113,8 @@ int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
 	int rc;
 
 	memset(valor, 0, 32);
-	if (dbx_medido)
-		*dbx_medido = NULL;
-	if (ndbx_medido)
-		*ndbx_medido = 0;
+	if (medidas)
+		memset(medidas, 0, SL_VARS_SB * sizeof(*medidas));
 
 	/* Primer evento, en formato SHA-1: «Spec ID Event03» con los algoritmos. */
 	if (n < 32 + 4 + 16 + 8 + 4)
@@ -149,21 +174,22 @@ int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
 			const u8 *datos;
 			size_t nd;
 			u8 r[32];
+			int v = es_var_sb(ev, tam_ev, &datos, &nd);
 
-			if (es_dbx(ev, tam_ev, &datos, &nd)) {
-				if (dbx_medido)
-					*dbx_medido = datos;
-				if (ndbx_medido)
-					*ndbx_medido = nd;
+			if (v >= 0) {
+				if (medidas) {
+					medidas[v].datos = datos;
+					medidas[v].n = nd;
+				}
 				/* El resumen medido tiene que ser el de estos datos:
 				 * si no, no sabríamos rehacerlo con otros. */
-				rc = resumen_dbx(datos, nd, r);
+				rc = resumen_var(v, datos, nd, r);
 				if (rc)
 					return rc;
 				if (memcmp(r, resumen, 32))
 					return -EBADMSG;
-				if (dbx) {
-					rc = resumen_dbx(dbx, ndbx, b + 32);
+				if (nuevas && nuevas[v].datos) {
+					rc = resumen_var(v, nuevas[v].datos, nuevas[v].n, b + 32);
 					if (rc)
 						return rc;
 					memcpy(b, valor, 32);

@@ -390,12 +390,13 @@ Corrección, en el diseño y no solo en la VM:
 8. ~~FLAC con cifrado selectivo~~: hecho (véase «FLAC» más abajo). ~~Llave
    personal y emparejamiento~~: hecho (SPEC §13).
 
-## Actualizaciones de dbx: volver a sellar sin perder las compras
+## Actualizaciones de Secure Boot: volver a sellar sin perder las compras
 
-O está sellado al PCR 7, que mide entre otras cosas el dbx. Cuando llega una
-actualización de dbx (lista de prohibidos de Secure Boot, firmada por una
-KEK), el PCR 7 del siguiente arranque cambia y O ya no se abre: se perderían
-las compras. Antes de reiniciar, con S cargado, `signet-arranque resellar`
+O está sellado al PCR 7, que mide entre otras cosas PK, KEK, db y dbx. Cuando
+llega una actualización de cualquiera de ellas (una revocación en dbx, o los
+certificados nuevos de Microsoft de 2023 en db y KEK, firmadas por la clave
+del nivel superior), el PCR 7 del siguiente arranque cambia y O ya no se
+abre: se perderían las compras. Antes de reiniciar, con S cargado, `signet-arranque resellar`
 pide al módulo un O' para el PCR 7 que habrá.
 
 El módulo no acepta ese PCR 7 del espacio de usuario (root es el
@@ -406,13 +407,13 @@ adversario): lo calcula él (`signet_registro.c`).
    autenticada).
 2. Comprueba que la política calculada en software con los PCR 7 y 14 de
    ahora es la authPolicy de O: así se sabe que el cálculo es bueno.
-3. Lee el dbx del firmware con `efivar_get_variable`. Si es distinto del que
-   se midió al arrancar, repite el registro con el evento de dbx rehecho
-   (SHA-256 de todo el `UEFI_VARIABLE_DATA`).
+3. Lee PK, KEK, db y dbx del firmware con `efivar_get_variable`. Para las
+   que son distintas de las que se midieron al arrancar, repite el registro
+   con su evento rehecho (SHA-256 de todo el `UEFI_VARIABLE_DATA`).
 4. Crea O' con S y la base, para el PCR 7 previsto y el PCR 14 de ahora.
 
-Root no puede inventarse un PCR 7: el firmware solo acepta un dbx firmado
-con una KEK. Al arrancar, `signet-arranque cargar` prueba O y luego O'; si
+Root no puede inventarse un PCR 7: el firmware solo acepta db y dbx firmados
+con una KEK, KEK firmada con la PK y PK firmada con la PK vieja. Al arrancar, `signet-arranque cargar` prueba O y luego O'; si
 O' abre S, pasa a ser O (el anterior queda como `o_anterior`).
 
 **En la VM:** para poder firmar actualizaciones de dbx hace falta una KEK
@@ -421,9 +422,24 @@ propia. El firmware empieza en modo de configuración, y el primer arranque
 Ubuntu), nuestra KEK junto a la de Microsoft y, por último, nuestra PK
 (`vm/claves_firmware.sh`, `vm/variables_ovmf.py`). En un PC real, ese papel
 lo tienen el fabricante y Microsoft. En la demo, la plataforma revoca la UKI
-v1 en dbx (`vm/revocar_en_dbx.sh`, con su hash Authenticode): el módulo
-vuelve a sellar, el arranque con la v2 abre S con O', y shim ya no arranca
-la v1.
+v1 en dbx (`vm/revocar_en_dbx.sh`, con su hash Authenticode) y añade una CA
+nueva a db (`vm/anadir_a_db.sh`), en el mismo arranque: el módulo vuelve a
+sellar una vez para los dos cambios, el arranque con la v2 abre S con O' (así
+se comprueba que el PCR 7 previsto era el bueno), y shim ya no arranca la v1.
+
+**Lo que no se vuelve a sellar, a propósito:**
+
+- **La lista de MOK de shim (PCR 14).** Registrar una MOK es justo lo que le
+  permite a root firmar su propio kernel o módulo (paso 10 de la demo). Si
+  el módulo volviera a sellar S para una lista de MOK nueva, esa defensa
+  desaparecería. Con una MOK puesta por el usuario la plataforma no puede
+  ser N2; al quitarla, el PCR 14 vuelve a ser el de antes y O se abre. (Por
+  ejemplo, firmar módulos DKMS con una MOK local no es compatible con N2.)
+- **La política de SBAT (PCR 7).** shim actualiza `SbatLevel` al arrancar,
+  con las revocaciones que lleva dentro: el valor nuevo no está en el
+  firmware hasta después del reinicio. Habría que leerlo de la sección
+  `.sbatlevel` del shim nuevo y comprobar que solo endurece SBAT (uno más
+  flojo dejaría arrancar un cargador viejo y vulnerable). Pendiente.
 
 ## Autoaprobación de UKI
 

@@ -479,9 +479,11 @@ compiled into the module, and a `.signet` section containing
 The `.signet` section is covered by the signature but not measured, so it
 does not change PCR 11.
 
-### 10.6 Re-sealing after a `dbx` update
+### 10.6 Re-sealing after a Secure Boot database update
 
-A `dbx` update changes PCR 7 at the next boot, and O would no longer unseal.
+An update of `dbx`, `db`, `KEK` or `PK` (for example, a revocation, or the
+renewal of Microsoft's certificates in 2023) changes PCR 7 at the next boot,
+and O would no longer unseal.
 Before rebooting, with S loaded, the module re-seals S for the PCR 7 that
 there will be. It MUST NOT take that value from user space; it computes it:
 
@@ -489,16 +491,32 @@ there will be. It MUST NOT take that value from user space; it computes it:
    the kernel, and checks that the result equals the current PCR 7;
 2. it checks that the policy computed in software for the current PCR 7 and
    14 equals O's authPolicy;
-3. it reads the current `dbx` from the firmware (runtime services) and, if
-   it differs from the one measured at boot, replays the log again with the
-   `dbx` event (`EV_EFI_VARIABLE_DRIVER_CONFIG`, digest of the whole
+3. it reads the current `PK`, `KEK`, `db` and `dbx` from the firmware
+   (runtime services) and, for those that differ from what was measured at
+   boot, replays the log again with their events
+   (`EV_EFI_VARIABLE_DRIVER_CONFIG`, digest of the whole
    `UEFI_VARIABLE_DATA`) recomputed for the new contents;
 4. it creates O' with the same contents as O and the policy for the
    predicted PCR 7 and the current PCR 14.
 
-The firmware only accepts `dbx` updates signed with a KEK, so root cannot
-make the module seal S to a PCR 7 of its choosing. At the next boot the
-helper tries O and then O'; if O' opens S, it replaces O.
+The firmware only accepts `db` and `dbx` updates signed with a KEK, `KEK`
+updates signed with the PK and `PK` updates signed with the old PK, so root
+cannot make the module seal S to a PCR 7 of its choosing. At the next boot
+the helper tries O and then O'; if O' opens S, it replaces O.
+
+Two other changes are deliberately not handled this way:
+
+- **PCR 14 (shim's MOK list).** Enrolling a MOK is exactly what lets root
+  sign its own kernel or module, so the module MUST NOT re-seal S for a new
+  MOK list: with a user-enrolled MOK the platform cannot be N2. Removing the
+  MOK restores PCR 14, and O opens again. (So, for example, signing DKMS
+  modules with a local MOK is not compatible with N2.)
+- **SBAT policy in PCR 7.** shim updates `SbatLevel` at boot from its own
+  built-in revocations, so the new value is not in the firmware until after
+  the reboot. Predicting it means reading the new shim's `.sbatlevel` section
+  and the SBAT policy, and checking that the change only makes SBAT stricter
+  (a looser SBAT would let an older, vulnerable boot loader run). Not
+  specified yet (section 14).
 
 ### 10.7 Kernel module interface (informative)
 
@@ -818,8 +836,7 @@ characters plus a check character, in groups of four.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.
 - Distribution and revocation of label keys and of device keys.
-- Re-sealing O for PCR 7 changes other than `dbx` (`db`, `KEK`, SBAT
-  policy), and for PCR 14 (MOK list) changes.
+- Re-sealing O after an SBAT policy change (10.6).
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.
 - Listening tests of the watermark and a psychoacoustic model to adapt its

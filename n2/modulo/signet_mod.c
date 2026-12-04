@@ -362,31 +362,34 @@ libre:
 	return rc;
 }
 
-/* dbx tal como lo tiene ahora el firmware (servicios de tiempo de ejecución). */
-static int leer_dbx(u8 **dbx, unsigned long *n)
+/* Una variable de Secure Boot tal como la tiene ahora el firmware (servicios de
+ * tiempo de ejecución). Sin la variable: n = 0. */
+static int leer_variable(int i, u8 **datos, unsigned long *n)
 {
-	efi_guid_t guid = EFI_IMAGE_SECURITY_DATABASE_GUID;
+	static efi_char16_t *const nombres[SL_VARS_SB] = { L"PK", L"KEK", L"db", L"dbx" };
+	efi_guid_t guid = i == SL_VAR_PK || i == SL_VAR_KEK ? EFI_GLOBAL_VARIABLE_GUID :
+			  EFI_IMAGE_SECURITY_DATABASE_GUID;
 	efi_status_t st;
 	u32 atributos;
 	int rc;
 
-	*dbx = NULL;
+	*datos = NULL;
 	*n = 0;
 	if (!efi_rt_services_supported(EFI_RT_SUPPORTED_GET_VARIABLE))
 		return -EOPNOTSUPP;
 	rc = efivar_lock();
 	if (rc)
 		return rc;
-	st = efivar_get_variable(L"dbx", &guid, &atributos, n, NULL);
+	st = efivar_get_variable(nombres[i], &guid, &atributos, n, NULL);
 	if (st == EFI_NOT_FOUND) {
 		*n = 0;
 		rc = 0;
 	} else if (st != EFI_BUFFER_TOO_SMALL) {
 		rc = -EIO;
 	} else {
-		*dbx = kvmalloc(*n, GFP_KERNEL);
-		rc = !*dbx ? -ENOMEM :
-		     efivar_get_variable(L"dbx", &guid, &atributos, n, *dbx) ? -EIO : 0;
+		*datos = kvmalloc(*n, GFP_KERNEL);
+		rc = !*datos ? -ENOMEM :
+		     efivar_get_variable(nombres[i], &guid, &atributos, n, *datos) ? -EIO : 0;
 	}
 	efivar_unlock();
 	return rc;
@@ -396,13 +399,16 @@ static long op_resellar(struct signet_fd *f, void __user *arg)
 {
 	struct signet_resellar a;
 	struct sl_blob *b;		/* k_pub, o_pub, nuevo_pub, nuevo_priv */
+	struct sl_var_sb medidas[SL_VARS_SB], nuevas[SL_VARS_SB] = { 0 };
+	u8 *ahora[SL_VARS_SB] = { 0 };
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
 	u8 p7[32], p14[32], repetido[32], previsto[32], nombre_k[34];
-	u8 pol[32], pol_o[32], *dbx = NULL;
-	const u8 *reg, *medido;
-	size_t nreg, nmedido;
-	unsigned long ndbx;
+	u8 pol[32], pol_o[32];
+	char cambios[32] = "";
+	const u8 *reg;
+	size_t nreg;
+	int i;
 	long rc;
 
 	if (copy_from_user(&a, arg, sizeof(a)))
@@ -437,7 +443,7 @@ static long op_resellar(struct signet_fd *f, void __user *arg)
 		goto cerrar;
 	}
 	/* 1. El registro del firmware tiene que dar el PCR 7 real. */
-	if (!nreg || sl_registro_pcr(reg, nreg, 7, NULL, 0, repetido, &medido, &nmedido) ||
+	if (!nreg || sl_registro_pcr(reg, nreg, 7, NULL, repetido, medidas) ||
 	    memcmp(repetido, p7, 32)) {
 		motivo(f, nreg ? "el registro de eventos del firmware no da el PCR 7 real" :
 		       "el kernel no tiene el registro de eventos del firmware");
@@ -451,20 +457,34 @@ static long op_resellar(struct signet_fd *f, void __user *arg)
 		rc = -EINVAL;
 		goto cerrar;
 	}
-	/* 3. El dbx de ahora, del firmware; si no ha cambiado, no hay nada que hacer. */
-	rc = leer_dbx(&dbx, &ndbx);
-	if (rc) {
-		motivo(f, "no se ha podido leer dbx del firmware (%ld)", rc);
-		goto cerrar;
+	/* 3. PK, KEK, db y dbx de ahora, del firmware: ¿cuáles han cambiado? (Solo
+	 *    las que se midieron: si una no estaba en el registro, no se puede
+	 *    prever.) */
+	for (i = 0; i < SL_VARS_SB; i++) {
+		unsigned long n;
+
+		rc = leer_variable(i, &ahora[i], &n);
+		if (rc) {
+			motivo(f, "no se ha podido leer %s del firmware (%ld)", sl_nombres_sb[i], rc);
+			goto cerrar;
+		}
+		if (medidas[i].datos && (n != medidas[i].n ||
+					 memcmp(ahora[i], medidas[i].datos, n))) {
+			nuevas[i].datos = ahora[i] ? ahora[i] : (const u8 *)"";
+			nuevas[i].n = n;
+			strlcat(cambios, cambios[0] ? ", " : "", sizeof(cambios));
+			strlcat(cambios, sl_nombres_sb[i], sizeof(cambios));
+		}
 	}
-	if (medido && ndbx == nmedido && !memcmp(dbx, medido, ndbx)) {
-		motivo(f, "dbx no ha cambiado desde el arranque: no hace falta volver a sellar");
+	if (!cambios[0]) {
+		motivo(f, "PK, KEK, db y dbx no han cambiado desde el arranque: no hace falta "
+		       "volver a sellar");
 		a.nuevo_pub.len = a.nuevo_priv.len = 0;
 		rc = copy_to_user(arg, &a, sizeof(a)) ? -EFAULT : 0;
 		goto cerrar;
 	}
 	/* 4. PCR 7 previsto y otro O sellado para él. */
-	rc = sl_registro_pcr(reg, nreg, 7, dbx, ndbx, previsto, NULL, NULL);
+	rc = sl_registro_pcr(reg, nreg, 7, nuevas, previsto, NULL);
 	if (!rc) {
 		sl_politica_o(nombre_k, previsto, p14, pol);
 		rc = sl_sellar_o(t, secreto, base, pol, &b[2], &b[3]);
@@ -477,14 +497,15 @@ static long op_resellar(struct signet_fd *f, void __user *arg)
 	if (!rc && copy_to_user(arg, &a, sizeof(a)))
 		rc = -EFAULT;
 	if (!rc)
-		motivo(f, "S sellado de nuevo para el PCR 7 del dbx nuevo (previsto: %*phN)",
-		       8, previsto);
+		motivo(f, "S sellado de nuevo para el PCR 7 que habrá (cambian: %s; previsto: %*phN)",
+		       cambios, 8, previsto);
 cerrar:
 	tpm_cerrar(t, chip);
 fin:
 	mutex_unlock(&global);
 libre:
-	kvfree(dbx);
+	for (i = 0; i < SL_VARS_SB; i++)
+		kvfree(ahora[i]);
 	kfree_sensitive(b);
 	return rc;
 }
