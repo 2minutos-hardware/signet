@@ -16,6 +16,7 @@ n2/vm/esp/
 
 # Generado al compilar (depende de la clave local de la autoridad)
 n2/modulo/signet_autoridad.h
+n2/modulo/signet_tienda.h
 n2/modulo/signet_raices.h
 n2/modulo/signet_fundacion.h
 n2/pruebas/prueba_nucleo

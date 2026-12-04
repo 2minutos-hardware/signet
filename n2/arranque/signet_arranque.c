@@ -39,6 +39,10 @@
  *       pone el PIN del dueño (si ya hay uno, el viejo va en SIGNET_PIN).
  *   Con SIGNET_PIN, antes de copiar, transferir o desemparejar se desbloquea
  *   el módulo con ese PIN (si el dueño puso uno, sin él no dejan).
+ *   signet-arranque revocaciones LISTA
+ *       da al módulo la lista de revocaciones de la tienda (SGL1, viene con
+ *       las compras); la guarda hasta el próximo arranque. Con SIGNET_LISTA,
+ *       se da antes de cualquier otra orden.
  *   signet-arranque desemparejar DIR_B RECIBO|-
  *       la llave desempareja a B con su recibo, o sin él («-», como mucho 4
  *       veces: dispositivo perdido).
@@ -630,6 +634,25 @@ static int desemparejar(const char *dir_b, const char *ruta_recibo)
 }
 
 /* Con SIGNET_PIN, desbloquea este descriptor (copiar, transferir, desemparejar). */
+static int revocaciones(const char *ruta)
+{
+	struct signet_blob b;
+	size_t n;
+	void *l = leer(ruta, NULL, &n);
+
+	if (!l)
+		return 1;
+	b = blob(l, n);
+	if (ioctl(fd, SIGNET_IOC_REVOCACIONES, &b)) {
+		printf("  ✗ %s\n", motivo());
+		free(l);
+		return 1;
+	}
+	printf("  ✓ %s\n", motivo());
+	free(l);
+	return 0;
+}
+
 static void desbloquear(void)
 {
 	const char *pin = getenv("SIGNET_PIN");
@@ -740,6 +763,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	dar_intermedios();
+	if (!strcmp(argv[1], "revocaciones") && argc == 3)
+		return revocaciones(argv[2]);
+	if (getenv("SIGNET_LISTA") && strcmp(argv[1], "cargar") && strcmp(argv[1], "aprovisionar") &&
+	    strcmp(argv[1], "cerrar"))
+		revocaciones(getenv("SIGNET_LISTA"));
 	if (!strcmp(argv[1], "convertir") && argc == 4)
 		return convertir(argv[2], argv[3]);
 	if (!strcmp(argv[1], "resellar") && argc == 3)

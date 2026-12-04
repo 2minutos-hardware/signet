@@ -54,6 +54,18 @@ def cmd_discografica(a):
     with open(os.path.join(a.dir, "firma.pub"), "wb") as f:
         f.write(priv.public_key().public_bytes(serialization.Encoding.PEM,
                                                serialization.PublicFormat.SubjectPublicKeyInfo))
+    # La clave RSA que firma las listas de revocaciones: los módulos llevan
+    # compilada su parte pública (n2/vm/claves/tienda.pem en las pruebas).
+    if a.clave_revocaciones:
+        shutil.copyfile(a.clave_revocaciones, os.path.join(a.dir, "revocaciones.pem"))
+    else:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        rsa_k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with open(os.path.join(a.dir, "revocaciones.pem"), "wb") as f:
+            f.write(rsa_k.private_bytes(serialization.Encoding.PEM,
+                                        serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()))
+    os.chmod(os.path.join(a.dir, "revocaciones.pem"), 0o600)
     print(f"Discográfica creada en {a.dir} (firma.pub es la que deben confiar los reproductores)")
 
 
@@ -125,6 +137,13 @@ def _vender(dir_master, dir_disco, pem, salida):
         clave = f.read()
     tramas = _tramas_master(dir_master)
     cabecera = {"formato": "signet", "version": formato.VERSION, **master}
+    # La lista de revocaciones vigente viaja con la compra, y las reglas exigen
+    # su versión: el módulo del comprador tiene que cargarla para abrirla.
+    lista = tienda.lista_actual(dir_disco)
+    if lista:
+        cabecera["reglas"] = {**cabecera["reglas"],
+                              "revocaciones": struct.unpack(">I", lista[4:8])[0]}
+        cabecera["revocaciones"] = formato.b64(lista)
     # La etiqueta OAEP liga la licencia a las reglas: si alguien las cambia en
     # la cabecera, el TPM ya no abre la licencia.
     et = formato.etiqueta(formato.reglas_binarias(cabecera, len(tramas)))
@@ -195,12 +214,17 @@ def cmd_recuperar(a):
         k_pub = f.read()
     os.makedirs(a.salida, exist_ok=True)
     nuevo = formato.id_dispositivo(pem)
-    viejas = set()
+    # Primero se revoca la llave vieja: así lo recuperado ya lleva la lista
+    # con ella dentro, y la llave nueva no le dará nada aunque aparezca.
+    viejas = {v["dispositivo"] for v in suyas} - {nuevo}
+    if viejas:
+        tienda.revocar(a.discografica, _clave_firma(a.discografica), dueno, viejas,
+                       "recuperación: llave perdida")
+        print(f"  ✓ revocada la llave vieja ({', '.join(sorted(viejas))}): la tienda lo publica")
     ventas = tienda.cargar_ventas(a.discografica)
     for v in suyas:
         ruta = os.path.join(a.salida, v["compra"] + ".signet")
         _, lic = _vender(v["master"], a.discografica, pem, ruta)
-        viejas.add(v["dispositivo"])
         for x in ventas:
             if x["compra"] == v["compra"]:
                 x["estado"] = "recuperada"
@@ -208,11 +232,6 @@ def cmd_recuperar(a):
                        "k_pub": base64.b64encode(k_pub).decode(), "estado": "suya"})
         print(f"  ✓ «{v['titulo']}» recuperada para la llave nueva: {ruta}")
     tienda.guardar_ventas(a.discografica, ventas)
-    viejas.discard(nuevo)
-    if viejas:
-        tienda.revocar(a.discografica, _clave_firma(a.discografica), dueno, viejas,
-                       "recuperación: llave perdida")
-        print(f"  ✓ revocada la llave vieja ({', '.join(sorted(viejas))}): la tienda lo publica")
 
 
 def cmd_revocar_llave(a):
@@ -233,6 +252,11 @@ def cmd_revocaciones(a):
         pub = serialization.load_pem_public_key(f.read())
     for r in tienda.comprobar_revocaciones(a.discografica, pub):
         print(f"  {r['fecha']}  {', '.join(r['dispositivos'])}  ({r['motivo']}; firma de la tienda válida)")
+    lista = tienda.lista_actual(a.discografica)
+    if lista:
+        version, ids = tienda.leer_lista(lista, tienda.clave_revocaciones(a.discografica).public_key())
+        print(f"  Lista para los módulos (lista.sgl): n.º {version}, {len(ids)} dispositivo(s) "
+              "revocado(s); va con cada compra nueva")
 
 
 # -- reproducir: el núcleo seguro ----------------------------------------------
@@ -539,6 +563,30 @@ def cmd_n2_revocar(a):
     print(f"  ✓ {m.estado()['motivo']}")
 
 
+def _lista_mas_nueva(dir_disp, cab):
+    """La lista de revocaciones más nueva entre la que viene con la compra y la
+    que guarda el dispositivo (DIR/lista.sgl), que pasa a ser esa. El módulo
+    no acepta una más vieja que la que ya ha visto, así que una compra antigua
+    (con una lista antigua) se abre con la guardada. La firma la comprueba el
+    módulo."""
+    ruta = os.path.join(dir_disp, "lista.sgl")
+    candidatas, guardada = [], None
+    if os.path.exists(ruta):
+        with open(ruta, "rb") as f:
+            guardada = f.read()
+        candidatas.append(guardada)
+    if "revocaciones" in cab:
+        candidatas.append(formato.unb64(cab["revocaciones"]))
+    candidatas = [b for b in candidatas if len(b) >= 12 and b[:4] == b"SGL1"]
+    if not candidatas:
+        return None
+    mejor = max(candidatas, key=lambda b: struct.unpack(">I", b[4:8])[0])
+    if guardada != mejor:
+        with open(ruta, "wb") as f:
+            f.write(mejor)
+    return mejor
+
+
 def cmd_n2_reproducir(a):
     from .n2 import ErrorModulo
     disp = _dispositivo(a.dispositivo)
@@ -556,6 +604,10 @@ def cmd_n2_reproducir(a):
         # (la del archivo es para el dispositivo que lo compró).
         licencia = (open(a.licencia, "rb").read() if a.licencia
                     else formato.unb64(cab["licencia"]["clave_envuelta"]))
+        lista = _lista_mas_nueva(a.dispositivo, cab)
+        if lista:
+            m.cargar_revocaciones(lista)
+            print(f"  ✓ {m.estado()['motivo']}")
         m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
                 licencia,
                 formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp)
@@ -573,7 +625,10 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_subparsers(dest="orden", required=True)
 
-    x = s.add_parser("discografica"); x.add_argument("dir"); x.set_defaults(f=cmd_discografica)
+    x = s.add_parser("discografica"); x.add_argument("dir")
+    x.add_argument("--clave-revocaciones", help="RSA-2048 (PEM) para firmar las listas de "
+                   "revocaciones: la que llevan compilada los módulos; si no, una nueva")
+    x.set_defaults(f=cmd_discografica)
 
     x = s.add_parser("dispositivo"); x.add_argument("dir")
     x.add_argument("--nombre", required=True)

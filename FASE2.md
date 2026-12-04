@@ -616,6 +616,36 @@ cambio de nivel de bandas estrechas; las muestras para comparar se generan en
 `marca/escuchar/`), un modelo psicoacústico que ajuste la fuerza, y la
 colusión de tres o más dispositivos.
 
+## Revocaciones que aplican las llaves (SPEC 13.6)
+
+La tienda revoca la llave de quien la pierde (al recuperar con la frase) o
+denuncia un robo. Antes solo lo publicaba; ahora los módulos lo aplican:
+
+- **Lista firmada con versión** (`SGL1`): los IDs revocados, en orden, y la
+  firma RSA-2048 de la tienda. La parte pública de esa clave va compilada en
+  el módulo (`signet_tienda.h`, de `n2/vm/claves/tienda.pem` en las pruebas),
+  y la firma la comprueba el TPM, como las de la autoridad.
+- **Sin vuelta atrás**: la versión más alta vista se guarda en el estado de
+  propiedad (en NV, con el HMAC de S; magia `SGE3`). Una lista más vieja se
+  rechaza, y si ya se vio alguna, no hay operaciones de propiedad sin ella.
+- **Viaja con las compras**: cada venta lleva la lista vigente y sus reglas
+  exigen esa versión (bytes 20 a 23 de SGR1, que forman parte de la etiqueta
+  de la licencia). Quien compra algo nuevo tiene que dársela a su módulo; el
+  reproductor guarda la más nueva junto al dispositivo, para abrir también
+  las compras viejas.
+- **Qué se niega**: con la lista cargada, una llave no empareja, no copia y no
+  vende ni presta a un dispositivo revocado; y un dispositivo que se ve en la
+  lista no atestigua (no recibe nada) ni copia ni transfiere.
+
+Probado en el núcleo con swtpm (`prueba_emparejar.sh`, paso 20: lista
+falsificada, vuelta atrás, sin lista, llave robada que deja de operar, y una
+copia a un dispositivo no revocado que sí se hace) y en la VM (demo N2, paso
+24, con el módulo de verdad).
+
+Pendiente: un ladrón que nunca carga una lista nueva aún puede vender lo que
+tenía a una llave que no la compruebe. Lo cierra la atestación en los dos
+sentidos: quien recibe comprueba también a quien envía.
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |

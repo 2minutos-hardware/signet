@@ -12,6 +12,11 @@ emparejar, prestar o vender entre llaves, nunca.
 - Recuperar: con la frase, el dueño prueba que es T; la tienda le vende otra
   vez, a la llave nueva, lo que sigue siendo suyo, y publica la revocación de
   la llave vieja, firmada.
+- Las revocaciones forman una lista con versión (SGL1), firmada con la clave
+  RSA de la tienda (revocaciones.pem) que llevan compilada los módulos. Viaja
+  con cada compra, y las reglas de la compra exigen esa versión: quien compra
+  algo nuevo tiene que darle la lista a su módulo, que no acepta luego una más
+  vieja.
 """
 import base64
 import hashlib
@@ -185,7 +190,54 @@ def revocar(dir_tienda, clave_tienda, dueno: str, dispositivos, motivo: str):
     lista.append(r)
     with open(_ruta(dir_tienda, "revocaciones.json"), "w") as f:
         json.dump(lista, f, indent=1)
+    _rehacer_lista(dir_tienda, lista)
     return r
+
+
+def clave_revocaciones(dir_tienda):
+    """La clave RSA-2048 con la que la tienda firma las listas de revocaciones."""
+    with open(_ruta(dir_tienda, "revocaciones.pem"), "rb") as f:
+        return serialization.load_pem_private_key(f.read(), password=None)
+
+
+def lista_binaria(ids, version: int, clave) -> bytes:
+    """SGL1: versión, n, IDs (8 bytes, en orden) y la firma de la tienda sobre
+    "signet-revocaciones" || SHA-256(versión || n || IDs)."""
+    cuerpo = struct.pack(">II", version, len(ids)) + b"".join(sorted(set(ids)))
+    if len(set(ids)) != len(ids):
+        raise ErrorTienda("IDs repetidos")
+    mensaje = b"signet-revocaciones" + hashlib.sha256(cuerpo).digest()
+    return b"SGL1" + cuerpo + clave.sign(mensaje, padding.PKCS1v15(), hashes.SHA256())
+
+
+def leer_lista(b: bytes, publica) -> tuple:
+    """(versión, [IDs en hex]) de una lista SGL1 con la firma comprobada."""
+    if b[:4] != b"SGL1" or len(b) < 12 + 256:
+        raise ErrorTienda("no es una lista de revocaciones")
+    version, n = struct.unpack(">II", b[4:12])
+    if len(b) != 12 + 8 * n + 256:
+        raise ErrorTienda("lista de revocaciones mal formada")
+    mensaje = b"signet-revocaciones" + hashlib.sha256(b[4:12 + 8 * n]).digest()
+    publica.verify(b[12 + 8 * n:], mensaje, padding.PKCS1v15(), hashes.SHA256())
+    return version, [b[12 + 8 * i:20 + 8 * i].hex() for i in range(n)]
+
+
+def lista_actual(dir_tienda) -> bytes | None:
+    """La lista de revocaciones vigente (lista.sgl), o None si no hay ninguna."""
+    try:
+        with open(_ruta(dir_tienda, "lista.sgl"), "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _rehacer_lista(dir_tienda, entradas):
+    """Una versión nueva de la lista con todos los dispositivos revocados."""
+    ids = sorted({bytes.fromhex(d) for r in entradas for d in r["dispositivos"]})
+    b = lista_binaria(ids, len(entradas), clave_revocaciones(dir_tienda))
+    with open(_ruta(dir_tienda, "lista.sgl"), "wb") as f:
+        f.write(b)
+    return b
 
 
 def comprobar_revocaciones(dir_tienda, publica_tienda) -> list:

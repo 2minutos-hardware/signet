@@ -26,6 +26,8 @@
  *   arrancar ... -a RETO NIVEL SALIDA        B: resuelve el reto y certifica su D con K
  *   arrancar ... -e RETO DIR_B NIVEL ATESTACIÓN LICENCIA REGLAS SALIDA
  *                                            la llave: comprueba a B y le copia la licencia
+ *   arrancar ... -L LISTA                    acepta la lista de revocaciones de la
+ *                                            tienda; la usan las opciones que siguen
  *   prueba_nucleo PUERTO reiniciar-pcr       pone a cero el PCR de fase (si es 16 o 23)
  *
  * SIGNET_INTERMEDIOS=ARCHIVO: intermedios de la cadena de la EK que no están
@@ -41,6 +43,7 @@
 #include <unistd.h>
 
 #include "signet_autoridad.h"
+#include "signet_tienda.h"
 #include "signet_config.h"
 #include "signet_marca.h"
 #include "signet_tpm.h"
@@ -76,6 +79,23 @@ static void exigir_pin(const u8 secreto[SL_TAM_SECRETO])
 	rc = sl_pin_comprobar(&t, secreto, (const u8 *)(pin ? pin : ""), pin ? strlen(pin) : 0);
 	if (rc)
 		morir("PIN", rc);
+}
+
+/* Lista de revocaciones aceptada con -L (si la hay). */
+static struct sl_lista lista_mem, *lista;
+
+/* Antes de una operación de propiedad: ni este dispositivo ni el otro revocados. */
+static void revocaciones(struct sl_tpm *t, const u8 *secreto, const struct sl_lista *l,
+			 const struct sl_blob *propio, const struct sl_blob *otro)
+{
+	u8 a[8], b[8];
+	int rc;
+
+	if (sl_id_binario(propio, a) || (otro && sl_id_binario(otro, b)))
+		morir("ID", -EINVAL);
+	rc = sl_comprobar_revocaciones(t, secreto, l, a, otro ? b : NULL);
+	if (rc)
+		morir("revocaciones", rc);
 }
 
 static void leer_reto(const char *ruta, struct sl_reto *r)
@@ -406,7 +426,21 @@ int main(int argc, char **argv)
 			u8 datos[32];
 			FILE *f;
 
-			if (!strcmp(argv[i], "-a") && i + 3 < argc) {
+			if (!strcmp(argv[i], "-L") && i + 1 < argc) {
+				/* La lista de revocaciones de la tienda. */
+				static u8 bl[SL_TAM_LISTA(SL_MAX_REVOCADOS)];
+				size_t nb;
+
+				leer(NULL, argv[i + 1], bl, sizeof(bl), &nb);
+				rc = sl_leer_lista(bl, nb, &lista_mem);
+				if (!rc)
+					rc = sl_aceptar_lista(&t, secreto, &signet_tienda, &lista_mem);
+				if (rc)
+					morir("lista de revocaciones", rc);
+				lista = &lista_mem;
+				printf("lista de revocaciones n.º %u aceptada (%u dispositivos revocados)\n",
+				       lista->version, lista->n);
+			} else if (!strcmp(argv[i], "-a") && i + 3 < argc) {
 				/* B: resuelve el reto y certifica su D con K. */
 				static struct sl_blob crea[4];
 
@@ -417,6 +451,7 @@ int main(int argc, char **argv)
 				leer_blob(argv[3], "d.ticket", &crea[1]);
 				leer_blob(argv[3], "k.crea", &crea[2]);
 				leer_blob(argv[3], "k.ticket", &crea[3]);
+				revocaciones(&t, secreto, lista, &dpub, NULL);
 				datos_atestacion(r.nonce, (unsigned int)atoi(argv[i + 2]), &dpub, datos);
 				rc = sl_atestar(&t, secreto, &kpub, &kpriv, &dpub, &dpriv, crea, &r,
 						datos, &a);
@@ -514,6 +549,8 @@ int main(int argc, char **argv)
 							     datos, &a);
 				if (rc)
 					morir("comprobar la atestación de la otra llave", rc);
+				leer_blob(argv[3], "d.pub", &dpub);
+				revocaciones(&t, secreto, lista, &dpub, &dr);
 				leer(NULL, argv[i + 5], lic, sizeof(lic), &nl);
 				leer(NULL, argv[i + 6], reglas, sizeof(reglas), &nr);
 				if (nr < 6 || reglas[5] > nivel)
@@ -596,6 +633,8 @@ int main(int argc, char **argv)
 							     datos, &a);
 				if (rc)
 					morir("comprobar la atestación de B", rc);
+				leer_blob(argv[3], "d.pub", &dpub);
+				revocaciones(&t, secreto, lista, &dpub, &db);
 				printf("B es un dispositivo Signet de verdad (nivel %u)\n", nivel);
 				leer(NULL, argv[i + 5], lic, sizeof(lic), &nl);
 				leer(NULL, argv[i + 6], reglas, sizeof(reglas), &nr);
@@ -628,6 +667,9 @@ int main(int argc, char **argv)
 				continue;
 			leer(NULL, argv[i + 1], lic, sizeof(lic), &nl);
 			leer(NULL, argv[i + 2], reglas, sizeof(reglas), &nr);
+			if (sl_reglas_lista(reglas, nr) > (lista ? lista->version : 0))
+				morir("abrir: la compra exige una lista de revocaciones más nueva",
+				      SL_E_SIN_LISTA);
 			leer_blob(argv[3], "d.pub", &dpub);
 			leer_blob(argv[3], "d.priv", &dpriv);
 			(void)et;

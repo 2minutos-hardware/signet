@@ -334,6 +334,11 @@ int sl_exportar_ek(struct sl_tpm *t, u8 *buf, size_t cap, size_t *n);
 #define SL_E_BLOQUEO		(-0x5318)	/* demasiados fallos: hay que esperar */
 #define SL_MAX_PIN		32
 #define SL_FALLOS_PIN		3	/* a partir de aquí, esperas que se doblan */
+#define SL_E_LISTA_VIEJA	(-0x5319)	/* lista de revocaciones más vieja que la vista */
+#define SL_E_SIN_LISTA		(-0x531a)	/* falta cargar la lista de revocaciones */
+#define SL_E_REVOCADO		(-0x531b)	/* este dispositivo está revocado */
+#define SL_E_OTRO_REVOCADO	(-0x531c)	/* el otro dispositivo está revocado */
+#define SL_E_LISTA		(-0x531d)	/* la lista no es de la tienda o está mal formada */
 
 struct sl_emparejado {
 	u8 id[8];		/* ID del dispositivo (primeros 8 bytes) */
@@ -383,6 +388,8 @@ struct sl_estado {
 	u8 pin[32];
 	u8 pin_puesto, fallos, reservado2[2];
 	u8 bloqueado_hasta[8], pin_visto[8];	/* reloj del TPM, ms */
+	u8 lista[4];		/* versión más alta de la lista de revocaciones vista */
+	u8 reservado3[4];
 	u8 mac[32];
 };
 
@@ -465,6 +472,39 @@ int sl_pin_comprobar(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 		     const u8 *pin, size_t npin);
 /* ¿Hay PIN puesto? (lee el estado) */
 int sl_pin_puesto(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO]);
+
+/*
+ * Lista de revocaciones de la tienda (SPEC 13.6):
+ *   "SGL1" || versión (u32) || n (u32) || n IDs de dispositivo (8 bytes, en
+ *   orden estrictamente creciente) || firma (256)
+ * firmada por la tienda (RSASSA-PKCS1-v1_5, SHA-256) sobre
+ *   "signet-revocaciones" || SHA-256(versión || n || IDs).
+ * La versión más alta vista se guarda en el estado: no se vuelve atrás.
+ */
+#define SL_MAX_REVOCADOS	4096
+#define SL_TAM_LISTA(n)		(12 + 8 * (size_t)(n) + 256)
+struct sl_lista {
+	u32 version, n;
+	const u8 *ids;		/* n x 8, dentro del búfer leído */
+	u8 resumen[32];		/* lo que firma la tienda */
+	const u8 *firma;
+};
+int sl_leer_lista(const u8 *b, size_t n, struct sl_lista *l);
+/* Comprueba la firma con la clave de la tienda y que no es más vieja que la
+ * vista; si es más nueva, la apunta en el estado (con S). */
+int sl_aceptar_lista(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_autoridad *tienda, const struct sl_lista *l);
+int sl_lista_tiene(const struct sl_lista *l, const u8 id[8]);
+/*
+ * Antes de una operación de propiedad: si el estado ha visto alguna lista,
+ * tiene que estar cargada `l` (NULL si no) y no ser más vieja; ni este
+ * dispositivo (`propio`) ni el otro (`otro`, o NULL) pueden estar en ella.
+ */
+int sl_comprobar_revocaciones(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+			      const struct sl_lista *l, const u8 propio[8],
+			      const u8 *otro);
+/* La versión mínima de la lista que exigen unas reglas (bytes 20 a 23). */
+u32 sl_reglas_lista(const u8 *reglas, size_t n);
 
 /* Reloj del TPM (ms de uso), resetCount, restartCount y safe, autenticados. */
 int sl_reloj(struct sl_tpm *t, u64 *ms, u32 *reset, u32 *restart, int *seguro);

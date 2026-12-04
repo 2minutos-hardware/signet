@@ -119,7 +119,7 @@ def reglas_binarias(cabecera: dict, num_tramas: int) -> bytes:
 
         "SGR1" | versión u8 | nivel mínimo u8 | indicadores u8 | canales u8 |
         frecuencia u32 | muestras por trama u32 | número de tramas u32 |
-        reservado u32                                    (big-endian)
+        versión mínima de la lista de revocaciones u32   (big-endian)
 
     Indicadores: bit 0 transferible, bit 1 Bluetooth, bit 2 códec FLAC (si no,
     PCM). El códec va en las reglas para que nadie pueda cambiarlo en la
@@ -137,7 +137,7 @@ def reglas_binarias(cabecera: dict, num_tramas: int) -> bytes:
                    (4 if a["codec"] == "flac" else 0))
     return struct.pack(">4sBBBBIIII", b"SGR1", 1, NIVELES[r["nivel_minimo"]],
                        indicadores, a["canales"], a["frecuencia"],
-                       a["muestras_por_trama"], num_tramas, 0)
+                       a["muestras_por_trama"], num_tramas, r.get("revocaciones", 0))
 
 
 def etiqueta(reglas_bin: bytes) -> bytes:

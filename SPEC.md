@@ -129,6 +129,8 @@ signature covers.
 | `reglas.bluetooth` | whether the release may play over Bluetooth outputs |
 | `licencia.dispositivo` | the device ID (6.2) the licence is for |
 | `licencia.clave_envuelta` | the wrapped content key (6.3), base64 |
+| `reglas.revocaciones` | optional: the version of the store's revocation list the purchase requires (13.6) |
+| `revocaciones` | optional: that list (SGL1), base64 |
 
 The label signs the whole file, licence included, so the store signs on the
 label's behalf (or holds a label-delegated key). Players MUST verify the
@@ -152,7 +154,7 @@ offset size field
 8      4    sample rate (Hz)
 12     4    samples per channel per frame
 16     4    frame count
-20     4    reserved, 0
+20     4    minimum revocation list version (13.6), 0 if none
 ```
 
 The rules are bound to the licence through the OAEP label (6.3). Changing
@@ -515,6 +517,7 @@ The reference module exposes `/dev/signet` with these ioctls:
 - `IDENTIDAD`, `RETO`, `ATESTAR`, `COPIAR`: pairing (13.2, 13.3);
 - `CERRAR`: extend `leave-initrd`;
 - `ABRIR`: D's blobs, the licence, the rules and the ALSA output.
+- `REVOCACIONES`: the store's revocation list (13.6), kept until reboot.
 
 After `ABRIR`, encrypted frames are written with `write()` and played
 directly by the kernel through ALSA. No ioctl returns S, the content key or
@@ -761,10 +764,36 @@ In the reference module:
   phrase, the owner asks the store for a dated revocation of the stolen key
   device. A leak with its watermark after that date points at the thief,
   not at the owner.
-- **Applying revocations:** the store's revocation list travels with
-  purchases and updates, as on Blu-ray. In the reference code the store
-  publishes and verifies it, but keys do not yet refuse transfers from
-  revoked key devices: that needs a store key that the module trusts.
+- **Applying revocations:** the store publishes a versioned list of revoked
+  devices, signed with an RSA-2048 key whose public part the module has
+  compiled in (as it has the authority's):
+
+  ```
+  "SGL1" || version (u32) || n (u32) || n device IDs (8 bytes each, the
+  binary form of 6.2, strictly increasing) || signature (256)
+  ```
+
+  signed with RSASSA-PKCS1-v1_5 over
+  `"signet-revocaciones" || H(version || n || IDs)`. The list travels with
+  every purchase (header field `revocaciones`, base64), as on Blu-ray, and
+  the rules of the purchase carry its version (5): changing either changes
+  the label, so a purchase cannot be stripped of the list it was sold with.
+  The module
+  - verifies the signature with the TPM and refuses a list older than the
+    highest version it has seen, which it records in its ownership state
+    (13.4), so the list cannot be rolled back;
+  - refuses to open a purchase whose rules ask for a newer list than the one
+    loaded;
+  - once it has seen any list, refuses ownership operations (attesting,
+    copying, transferring) unless a list at least that new is loaded; and
+    then refuses them if this device is revoked, or if the other device is.
+
+  So a revoked device stops being able to receive or give anything as soon
+  as it sees the list, which happens when it buys anything new, and honest
+  keys refuse to pair with it or sell to it. A stolen key that never loads a
+  newer list could still sell, offline, what it had: closing that needs the
+  receiver to check the sender too (mutual attestation), which is not done
+  yet (section 14).
 
 The reference store (`signet/tienda.py`) keeps `T` as an Ed25519 key derived
 from a 32-byte seed. The phrase is that seed in Crockford base32, 52
@@ -775,6 +804,8 @@ characters plus a check character, in groups of four.
 - Lossy codecs (Opus), and FLAC above 16 bits per sample.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.
+- Mutual attestation in pairing and transfers, so that a device also
+  refuses to receive from a revoked one (13.6).
 - Distribution and revocation of label keys and of device keys.
 - Re-sealing O for PCR 7 changes other than `dbx` (`db`, `KEK`, SBAT
   policy), and for PCR 14 (MOK list) changes.

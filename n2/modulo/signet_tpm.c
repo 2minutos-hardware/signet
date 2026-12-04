@@ -973,6 +973,16 @@ const char *sl_explicar(int rc)
 		return "PIN equivocado";
 	case SL_E_BLOQUEO:
 		return "demasiados PIN equivocados: hay que esperar";
+	case SL_E_LISTA_VIEJA:
+		return "esa lista de revocaciones es más vieja que la que ya ha visto este dispositivo";
+	case SL_E_SIN_LISTA:
+		return "hace falta cargar la lista de revocaciones de la tienda (viene con las compras)";
+	case SL_E_REVOCADO:
+		return "este dispositivo está revocado por la tienda (perdido o robado)";
+	case SL_E_OTRO_REVOCADO:
+		return "el otro dispositivo está revocado por la tienda (perdido o robado)";
+	case SL_E_LISTA:
+		return "la lista de revocaciones no es de la tienda o está mal formada";
 	}
 	return NULL;
 }
@@ -1644,7 +1654,7 @@ int sl_estado_leer(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	if (nv_estado_es(t, secreto, (u8 *)e, 0))
 		return SL_E_ESTADO;
 	mac_estado(t, secreto, e, mac);
-	if (memcmp(e->magia, "SGE2", 4) || distintos(mac, e->mac, 32) ||
+	if (memcmp(e->magia, "SGE3", 4) || distintos(mac, e->mac, 32) ||
 	    e->nemparejados > SL_MAX_EMPAREJADOS || e->ncopias > SL_MAX_COPIAS ||
 	    e->nliberadas > SL_MAX_LIBERADAS || e->nprestados > SL_MAX_PRESTAMOS ||
 	    e->nrecibidos > SL_MAX_PRESTAMOS)
@@ -1909,7 +1919,7 @@ int sl_aprovisionar(struct sl_tpm *t, const struct sl_pcrs *fase,
 
 		BUILD_BUG_ON_SL(sizeof(struct sl_estado) > SL_TAM_CERTS);
 		memset(e, 0, sizeof(*e));
-		memcpy(e->magia, "SGE2", 4);
+		memcpy(e->magia, "SGE3", 4);
 		rc = sl_estado_escribir(t, secreto, e);
 	}
 	if (!rc)
@@ -3468,4 +3478,109 @@ int sl_pin_poner(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
 	e->pin_puesto = 1;
 	e->fallos = 0;
 	return sl_estado_escribir(t, secreto, e);
+}
+
+/* -- Lista de revocaciones de la tienda (SPEC 13.6) ------------------------------ */
+static u32 be32_de(const u8 *p)
+{
+	return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+int sl_leer_lista(const u8 *b, size_t n, struct sl_lista *l)
+{
+	u8 h[19 + 32];
+	u32 i;
+
+	if (n < SL_TAM_LISTA(0) || memcmp(b, "SGL1", 4))
+		return SL_E_LISTA;
+	l->version = be32_de(b + 4);
+	l->n = be32_de(b + 8);
+	if (l->n > SL_MAX_REVOCADOS || n != SL_TAM_LISTA(l->n))
+		return SL_E_LISTA;
+	l->ids = b + 12;
+	for (i = 1; i < l->n; i++)		/* en orden y sin repetir */
+		if (memcmp(l->ids + 8 * (i - 1), l->ids + 8 * i, 8) >= 0)
+			return SL_E_LISTA;
+	l->firma = b + 12 + 8 * (size_t)l->n;
+	memcpy(h, "signet-revocaciones", 19);
+	sl_sha256(b + 4, 8 + 8 * (size_t)l->n, h + 19);
+	sl_sha256(h, sizeof(h), l->resumen);
+	return 0;
+}
+
+int sl_lista_tiene(const struct sl_lista *l, const u8 id[8])
+{
+	u32 a = 0, b = l->n;
+
+	while (a < b) {				/* búsqueda binaria */
+		u32 m = a + (b - a) / 2;
+		int c = memcmp(l->ids + 8 * (size_t)m, id, 8);
+
+		if (!c)
+			return 1;
+		if (c < 0)
+			a = m + 1;
+		else
+			b = m;
+	}
+	return 0;
+}
+
+static u32 lista_vista(const struct sl_estado *e)
+{
+	return be32_de(e->lista);
+}
+
+int sl_aceptar_lista(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+		     const struct sl_autoridad *tienda, const struct sl_lista *l)
+{
+	struct sl_estado *e = estado_de(t);
+	int rc;
+
+	if (firma_de_autoridad(t, tienda, l->resumen, l->firma))
+		return SL_E_LISTA;
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	if (l->version < lista_vista(e))
+		return SL_E_LISTA_VIEJA;
+	if (l->version == lista_vista(e))
+		return 0;
+	e->lista[0] = l->version >> 24;
+	e->lista[1] = (l->version >> 16) & 0xff;
+	e->lista[2] = (l->version >> 8) & 0xff;
+	e->lista[3] = l->version & 0xff;
+	return sl_estado_escribir(t, secreto, e);
+}
+
+int sl_comprobar_revocaciones(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO],
+			      const struct sl_lista *l, const u8 propio[8],
+			      const u8 *otro)
+{
+	struct sl_estado *e = estado_de(t);
+	int rc;
+
+	rc = sl_primaria(t);
+	sl_soltar(t);
+	if (!rc)
+		rc = sl_estado_leer(t, secreto, e);
+	if (rc)
+		return rc;
+	if (!l)
+		return lista_vista(e) ? SL_E_SIN_LISTA : 0;
+	if (l->version < lista_vista(e))
+		return SL_E_LISTA_VIEJA;
+	if (sl_lista_tiene(l, propio))
+		return SL_E_REVOCADO;
+	if (otro && sl_lista_tiene(l, otro))
+		return SL_E_OTRO_REVOCADO;
+	return 0;
+}
+
+u32 sl_reglas_lista(const u8 *reglas, size_t n)
+{
+	return n >= 24 ? be32_de(reglas + 20) : 0;
 }

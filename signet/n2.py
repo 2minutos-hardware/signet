@@ -65,6 +65,7 @@ IOC_ABRIR = _ioc(_ESCRIBE, 5, _Abrir)
 IOC_ENTRAR = _ioc(0, 6, None)
 IOC_CONVERTIR = _ioc(_LEE | _ESCRIBE, 7, _Convertir)
 IOC_REVOCAR = _ioc(_ESCRIBE, 8, _Revocar)
+IOC_REVOCACIONES = _ioc(_ESCRIBE, 23, _Blob)
 
 
 class ErrorModulo(Exception):
@@ -131,6 +132,10 @@ class Modulo:
 
     def revocar(self, revocacion: bytes):
         self._ioctl(IOC_REVOCAR, _Revocar(self._blob(revocacion)))
+
+    def cargar_revocaciones(self, lista: bytes):
+        """La lista de revocaciones de la tienda (SGL1), que viene con las compras."""
+        self._ioctl(IOC_REVOCACIONES, self._blob(lista))
 
     def cerrar_fase(self):
         self._ioctl(IOC_CERRAR)

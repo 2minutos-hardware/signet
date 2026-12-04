@@ -3,14 +3,14 @@ CFLAGS = -O2 -g -Wall -Wextra -Wno-unused-parameter -I$(M)
 
 prueba_nucleo: prueba_nucleo.c plat_usuario.c $(M)/signet_tpm.c $(M)/signet_marca.c $(M)/signet_id.c \
 		$(M)/signet_tpm.h $(M)/signet_marca.h $(M)/signet_plat.h $(M)/signet_config.h \
-		$(M)/signet_autoridad.h $(M)/signet_raices.h
+		$(M)/signet_autoridad.h $(M)/signet_raices.h $(M)/signet_tienda.h
 	$(CC) $(CFLAGS) -o $@ prueba_nucleo.c plat_usuario.c $(M)/signet_tpm.c $(M)/signet_marca.c $(M)/signet_id.c -lcrypto
 
 # Para un TPM de verdad: el PCR de fase es el 23 (se puede reiniciar), no el 11
 # del sistema. Las raíces, las que se den (por ejemplo, la de Microsoft Pluton).
 prueba_tpm_real: prueba_nucleo.c plat_usuario.c $(M)/signet_tpm.c $(M)/signet_marca.c $(M)/signet_id.c \
 		$(M)/signet_tpm.h $(M)/signet_plat.h $(M)/signet_config.h $(M)/signet_autoridad.h \
-		raices_tpm_real.h
+		$(M)/signet_tienda.h raices_tpm_real.h
 	$(CC) $(CFLAGS) -DSIGNET_PCR_FASE=23 -DSIGNET_RAICES_ARCHIVO='"raices_tpm_real.h"' -I. -o $@ prueba_nucleo.c plat_usuario.c \
 		$(M)/signet_tpm.c $(M)/signet_marca.c $(M)/signet_id.c -lcrypto
 
@@ -29,6 +29,16 @@ clean:
 AUTORIDAD ?= ../vm/claves/autoridad.pem
 $(M)/signet_autoridad.h: $(AUTORIDAD) $(M)/generar_autoridad.py
 	python3 $(M)/generar_autoridad.py $(AUTORIDAD) $@
+
+# La tienda de prueba que firma las listas de revocaciones (la misma que la VM).
+TIENDA ?= ../vm/claves/tienda.pem
+$(M)/signet_tienda.h: $(TIENDA) $(M)/generar_autoridad.py
+	python3 $(M)/generar_autoridad.py --tienda $(TIENDA) $@
+
+$(TIENDA):
+	mkdir -p $(dir $@)
+	openssl genrsa -out $@ 2048 2>/dev/null
+	chmod 600 $@
 
 $(AUTORIDAD):
 	mkdir -p $(dir $@)

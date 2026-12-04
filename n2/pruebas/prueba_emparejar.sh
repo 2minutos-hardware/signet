@@ -47,7 +47,7 @@ arranque $PL "$D/tpm_L"; $N $PL arrancar "$D/L" -P 2468 | grep -v "^  ("
 export SIGNET_PIN=2468
 
 titulo "2. La tienda vende la canción a la llave (exige N2)"
-$S discografica "$D/disco" >/dev/null
+$S discografica "$D/disco" --clave-revocaciones "$N2/vm/claves/tienda.pem" >/dev/null
 $S cancion-demo "$D/original.wav" >/dev/null
 $S masterizar "$D/original.wav" -o "$D/master" --nivel-minimo N2 >/dev/null
 python3 - "$D/L" <<'PY'
@@ -269,10 +269,15 @@ assert len(r) == 1, r                    # solo la segunda: la primera la vendi�
 cab, tramas, _, _ = formato.leer(r[0])
 open(f"{d}/rec.bin", "wb").write(formato.unb64(cab["licencia"]["clave_envuelta"]))
 open(f"{d}/reglas2.bin", "wb").write(formato.reglas_binarias(cab, len(tramas)))
-print(f"  (recuperada: «{cab['metadatos']['titulo']}»)")
+open(f"{d}/lista1.sgl", "wb").write(formato.unb64(cab["revocaciones"]))
+print(f"  (recuperada: «{cab['metadatos']['titulo']}», con la lista de revocaciones "
+      f"n.º {cab['reglas']['revocaciones']}, que ya lleva la llave perdida)")
 PY2
+echo "  ATAQUE: abrirla sin darle al módulo la lista que trae:"
 arranque $PN "$D/tpm_N"
-$N $PN arrancar "$D/N" -l "$D/rec.bin" "$D/reglas2.bin" > "$D/a.txt"
+debe_fallar $N $PN arrancar "$D/N" -l "$D/rec.bin" "$D/reglas2.bin"
+arranque $PN "$D/tpm_N"
+$N $PN arrancar "$D/N" -L "$D/lista1.sgl" -l "$D/rec.bin" "$D/reglas2.bin" > "$D/a.txt"
 grep -q "$(sha256sum "$D/master2/hsm/clave_contenido" | cut -c1-64)" "$D/a.txt" && \
   echo "  ✓ la llave nueva la abre (es la clave de la segunda canción)"
 echo "  Las revocaciones que publica la tienda:"
@@ -283,7 +288,43 @@ ID_R=$($N - id "$D/R")
 debe_fallar $S revocar-llave --discografica "$D/disco" --frase-archivo "$D/ana/frase.txt" --dispositivo "$ID_R"
 $S revocar-llave --discografica "$D/disco" --frase-archivo "$D/luis/frase.txt" --dispositivo "$ID_R"
 
-titulo "20. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
+titulo "20. Las llaves aplican las revocaciones de la tienda"
+cp "$D/disco/lista.sgl" "$D/lista2.sgl"
+python3 - "$D" <<'PY2'
+import sys
+d = sys.argv[1]
+b = bytearray(open(f"{d}/lista2.sgl", "rb").read()); b[13] ^= 1     # otro ID
+open(f"{d}/lista_falsa.sgl", "wb").write(b)
+PY2
+echo "  ATAQUE: una lista que no ha firmado la tienda:"
+arranque $PN "$D/tpm_N"
+debe_fallar $N $PN arrancar "$D/N" -L "$D/lista_falsa.sgl"
+echo "  La llave nueva de Ana se niega a vender a la llave robada de Luis (R):"
+atestar_r
+arranque $PN "$D/tpm_N"
+debe_fallar $N $PN arrancar "$D/N" -L "$D/lista2.sgl" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+  "$D/rec.bin" "$D/reglas2.bin" venta 0 "$D/a_robada.bin"
+echo "  ATAQUE: volver a la lista anterior, en la que R aún no estaba:"
+arranque $PN "$D/tpm_N"
+debe_fallar $N $PN arrancar "$D/N" -L "$D/lista1.sgl" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+  "$D/rec.bin" "$D/reglas2.bin" venta 0 "$D/a_robada.bin"
+echo "  ATAQUE: o no darle ninguna (ya ha visto la n.º 2):"
+arranque $PN "$D/tpm_N"
+debe_fallar $N $PN arrancar "$D/N" -t "$D/reto_r.bin" "$D/R" 1 "$D/atest_r.bin" \
+  "$D/rec.bin" "$D/reglas2.bin" venta 0 "$D/a_robada.bin"
+echo "  Con la lista, a un dispositivo que no está revocado (B), la llave sí copia:"
+$N - reto "$D/B" "$D/reto_b2.bin" >/dev/null
+arranque $PB "$D/tpm_B"
+$N $PB arrancar "$D/B" -a "$D/reto_b2.bin" 1 "$D/atest_b2.bin" >/dev/null
+arranque $PN "$D/tpm_N"
+$N $PN arrancar "$D/N" -L "$D/lista2.sgl" -e "$D/reto_b2.bin" "$D/B" 1 "$D/atest_b2.bin" \
+  "$D/rec.bin" "$D/reglas2.bin" "$D/copia_b2.bin" | grep -v "^  (\|^S desp\|^fase"
+echo "  Y R, en cuanto ve la lista, deja de hacer operaciones de propiedad:"
+$N - reto "$D/R" "$D/reto_r2.bin" >/dev/null
+arranque $PR "$D/tpm_R"
+debe_fallar $N $PR arrancar "$D/R" -L "$D/lista2.sgl" -a "$D/reto_r2.bin" 1 "$D/atest_r2.bin"
+
+titulo "21. ATAQUE: claves propias en el TPM de B, creadas con la fase ya cerrada"
 echo "  (root crea su D y su K en el TPM de verdad de B y las atestigua él mismo;"
 echo "   si colara, descifraría la copia con su D: la clave de la canción en claro)"
 arranque $PB "$D/tpm_B"

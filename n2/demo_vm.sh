@@ -65,7 +65,7 @@ vm aprovisionar.sh
 $S n2-dispositivo "$C/dispositivo" --nombre "VM de Ana"
 
 titulo "3. La tienda (fuera de la VM) vende un estreno que exige N2"
-$S discografica "$C/discografica" >/dev/null
+$S discografica "$C/discografica" --clave-revocaciones "$VM/claves/tienda.pem" >/dev/null
 cp "$C/discografica/firma.pub" "$C/firma.pub"
 $S cancion-demo "$C/original.wav" >/dev/null
 $S masterizar "$C/original.wav" -o "$C/master" --titulo "Estreno exclusivo" \
@@ -238,5 +238,24 @@ titulo "23. Luis la reproduce con su licencia; lo que suena lleva su marca"
 vm_r reproducir_vendida.sh
 $S detectar "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" \
   --original "$C/original.wav" | tail -4
+
+titulo "24. ROBO: la tienda revoca la llave de Luis, y las llaves lo aplican"
+echo "  (Luis prueba con su frase que es el dueño: véase n2/pruebas/prueba_emparejar.sh)"
+ID_R=$(python3 -c "import json; print(json.load(open('$CR/dispositivo/config.json'))['id'])")
+python3 - "$C/discografica" "$ID_R" <<'PY'
+import sys
+from signet import tienda
+from signet.__main__ import _clave_firma
+tienda.revocar(sys.argv[1], _clave_firma(sys.argv[1]), "luis", [sys.argv[2]], "robo")
+print(f"  ✓ llave {sys.argv[2]} revocada por robo: lista de revocaciones n.º 1")
+PY
+echo "  La tienda vende a Ana una canción nueva, que lleva la lista y la exige:"
+$S vender "$C/master" --discografica "$C/discografica" \
+  --publica "$C/dispositivo/publica.pem" -o "$C/cancion3.signet"
+vm revocaciones.sh
+echo
+echo "  La llave robada, en cuanto ve la lista, no atestigua para recibir nada:"
+cp "$C/discografica/lista.sgl" "$CR/"
+vm_r revocada_r.sh
 
 titulo "Fin"

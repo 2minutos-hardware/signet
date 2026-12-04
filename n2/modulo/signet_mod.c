@@ -51,6 +51,7 @@
 #include "signet_registro.h"
 #include "signet_uki.h"
 #include "signet_fundacion.h"
+#include "signet_tienda.h"
 #include "signet_tpm.h"
 #include "signet_uapi.h"
 
@@ -72,6 +73,10 @@ static u64 base;		/* valor del contador NV al aprovisionar */
 static u32 version_actual;	/* versión de la aprobación con la que se abrió S */
 static bool secreto_cargado;
 static bool cerrado;
+/* La lista de revocaciones de la tienda aceptada en este arranque (o ninguna). */
+static u8 *lista_buf;
+static struct sl_lista lista;
+static bool hay_lista;
 /*
  * Si el firmware no ha podido medir el arranque (PCR 7, 14 o el 11 antes de
  * enter-initrd a cero), los PCR de este arranque no se repetirán: aprovisionar
@@ -676,6 +681,79 @@ static void *leer_de_usuario(const struct signet_blob *b, size_t max)
 	return d;
 }
 
+static long op_revocaciones(struct signet_fd *f, void __user *arg)
+{
+	struct signet_blob b;
+	struct sl_lista l;
+	struct tpm_chip *chip;
+	struct sl_tpm *t;
+	u8 *buf;
+	long rc;
+
+	if (copy_from_user(&b, arg, sizeof(b)))
+		return -EFAULT;
+	buf = leer_de_usuario(&b, SL_TAM_LISTA(SL_MAX_REVOCADOS));
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+	rc = sl_leer_lista(buf, b.len, &l);
+	if (rc) {
+		motivo(f, "%s", explicar_tpm(rc));
+		kvfree(buf);
+		return -EINVAL;
+	}
+	mutex_lock(&global);
+	if (!secreto_cargado) {
+		motivo(f, "no hay secreto cargado");
+		rc = -EPERM;
+		goto fin;
+	}
+	if (hay_lista && l.version < lista.version) {
+		motivo(f, "%s", explicar_tpm(SL_E_LISTA_VIEJA));
+		rc = -ESTALE;
+		goto fin;
+	}
+	t = tpm_abrir(&chip);
+	if (IS_ERR(t)) {
+		rc = PTR_ERR(t);
+		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = sl_aceptar_lista(t, secreto, &signet_tienda, &l);
+	tpm_cerrar(t, chip);
+	if (rc) {
+		motivo(f, "%s", explicar_tpm(rc));
+		rc = rc == SL_E_LISTA_VIEJA ? -ESTALE : -EKEYREJECTED;
+		goto fin;
+	}
+	kvfree(lista_buf);		/* la nueva sustituye a la anterior */
+	lista_buf = buf;
+	lista = l;
+	hay_lista = true;
+	buf = NULL;
+	motivo(f, "lista de revocaciones n.º %u aceptada (%u dispositivos revocados)",
+	       lista.version, lista.n);
+fin:
+	mutex_unlock(&global);
+	kvfree(buf);
+	return rc;
+}
+
+/* Con `global` tomado: ni este dispositivo ni el otro (o NULL) revocados. */
+static int revocaciones(struct signet_fd *f, struct sl_tpm *t,
+			const struct sl_blob *propio, const struct sl_blob *otro)
+{
+	u8 a[8], b[8];
+	int rc;
+
+	if (sl_id_binario(propio, a) || (otro && sl_id_binario(otro, b)))
+		return -EINVAL;
+	rc = sl_comprobar_revocaciones(t, secreto, hay_lista ? &lista : NULL, a,
+				       otro ? b : NULL);
+	if (rc)
+		motivo(f, "%s", explicar_tpm(rc));
+	return rc;
+}
+
 static long op_identidad(struct signet_fd *f, void __user *arg)
 {
 	struct signet_blob b;
@@ -797,6 +875,11 @@ static long op_atestar(struct signet_fd *f, void __user *arg)
 	if (IS_ERR(t)) {
 		rc = PTR_ERR(t);
 		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	if (revocaciones(f, t, &b[2], NULL)) {
+		tpm_cerrar(t, chip);
+		rc = -EKEYREVOKED;
 		goto fin;
 	}
 	/* El nivel es el de verdad de este módulo, no el que diga nadie. */
@@ -923,7 +1006,13 @@ static long op_copiar(struct signet_fd *f, void __user *arg, bool transferir)
 		rc = -EKEYREJECTED;
 		goto fin;
 	}
-	/* 5. La copia, anotada en la tabla de la llave con su número de serie: la
+	/* 5. Ni esta llave ni el otro están revocados por la tienda. */
+	if (revocaciones(f, t, &b[4], &b[1])) {
+		tpm_cerrar(t, chip);
+		rc = -EKEYREVOKED;
+		goto fin;
+	}
+	/* 6. La copia, anotada en la tabla de la llave con su número de serie: la
 	 *    clave de la canción no sale del kernel ni de los TPM. */
 	if (transferir) {
 		kb = kcalloc(2, sizeof(*kb), GFP_KERNEL);
@@ -1588,6 +1677,17 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 		rc = -EINVAL;
 		goto fin;
 	}
+	/* Las compras nuevas exigen la lista de revocaciones con la que se
+	 * vendieron (viene en el archivo): así todos acaban teniéndola. */
+	mutex_lock(&global);
+	if (sl_reglas_lista(reglas, sizeof(reglas)) > (hay_lista ? lista.version : 0)) {
+		mutex_unlock(&global);
+		motivo(f, "esta compra exige la lista de revocaciones n.º %u: hay que cargarla "
+		       "(viene en el archivo)", sl_reglas_lista(reglas, sizeof(reglas)));
+		rc = -EKEYEXPIRED;
+		goto fin;
+	}
+	mutex_unlock(&global);
 
 	/* La clave de la canción se desenvuelve aquí y no sale del kernel. */
 	sl_etiqueta_reglas(reglas, sizeof(reglas), et);
@@ -1853,6 +1953,9 @@ static long signet_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case SIGNET_IOC_INTERMEDIOS:
 		rc = op_intermedios(f, p);
 		break;
+	case SIGNET_IOC_REVOCACIONES:
+		rc = op_revocaciones(f, p);
+		break;
 	case SIGNET_IOC_IDENTIDAD:
 		rc = op_identidad(f, p);
 		break;
@@ -1952,6 +2055,7 @@ static void __exit signet_exit(void)
 {
 	misc_deregister(&signet_misc);
 	kfree(intermedios);
+	kvfree(lista_buf);
 	memzero_explicit(secreto, sizeof(secreto));
 	base = 0;
 }
