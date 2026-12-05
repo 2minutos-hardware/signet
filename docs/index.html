@@ -161,7 +161,8 @@
         <li class="si">a fake TPM, or an interposer on the TPM bus;</li>
         <li class="si">disabling Secure Boot, or enrolling your own key;</li>
         <li class="si">reading kernel or secure-world memory;</li>
-        <li class="si">recording through a loopback sound card.</li>
+        <li class="si">recording through a loopback sound card;</li>
+        <li class="si">playing over Bluetooth a release that doesn't allow it.</li>
       </ul>
     </li>
   </ul>
@@ -170,7 +171,7 @@
     <li class="aun">Real hardware, beyond the TPM: the TPM core has run on a laptop's AMD Pluton (its endorsement key verified up to Microsoft's root), but the kernel module and the TEE still run in emulators.</li>
     <li class="aun">Physical attacks on the chips, and a real secure audio path for N1.</li>
     <li class="aun">Listening tests of the watermark, and resistance to averaging copies from three or more devices.</li>
-    <li class="aun">Bluetooth on N2, and coexistence with desktop sound servers.</li>
+    <li class="aun">Bluetooth with a real headset: the kernel module already encodes SBC itself and refuses virtual controllers, but the test VM has no Bluetooth.</li>
   </ul>
 </section>
 
