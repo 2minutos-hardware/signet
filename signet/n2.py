@@ -48,7 +48,9 @@ class _Revocar(ctypes.Structure):
 class _Abrir(ctypes.Structure):
     _fields_ = [("d_pub", _Blob), ("d_priv", _Blob), ("licencia", _Blob),
                 ("reglas", _Blob), ("tarjeta", ctypes.c_uint32),
-                ("dispositivo", ctypes.c_uint32)]
+                ("dispositivo", ctypes.c_uint32), ("bt_fd", ctypes.c_int32),
+                ("bt_mtu", ctypes.c_uint16), ("bt_bitpool", ctypes.c_uint8),
+                ("relleno", ctypes.c_uint8)]
 
 
 def _ioc(direccion, nr, tipo):
@@ -140,9 +142,12 @@ class Modulo:
     def cerrar_fase(self):
         self._ioctl(IOC_CERRAR)
 
-    def abrir(self, d_pub, d_priv, licencia, reglas, tarjeta=0, dispositivo=0):
+    def abrir(self, d_pub, d_priv, licencia, reglas, tarjeta=0, dispositivo=0,
+              bt_fd=-1, bt_mtu=0, bt_bitpool=0):
+        """Con bt_fd (un canal L2CAP conectado), suena por Bluetooth: el módulo
+        codifica SBC y envía él los paquetes A2DP."""
         a = _Abrir(self._blob(d_pub), self._blob(d_priv), self._blob(licencia),
-                   self._blob(reglas), tarjeta, dispositivo)
+                   self._blob(reglas), tarjeta, dispositivo, bt_fd, bt_mtu, bt_bitpool, 0)
         self._ioctl(IOC_ABRIR, a)
 
     def escribir_trama(self, trama: bytes):

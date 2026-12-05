@@ -69,6 +69,16 @@ struct signet_abrir {
 	struct signet_blob d_pub, d_priv, licencia, reglas;
 	__u32 tarjeta;		/* /dev/snd/pcmC<tarjeta>D<dispositivo>p */
 	__u32 dispositivo;
+	/*
+	 * Bluetooth (A2DP), si bt_fd >= 0: el canal L2CAP de audio ya conectado
+	 * (el que da BlueZ con MediaTransport1.Acquire). El módulo codifica SBC
+	 * (bt_bitpool; 0: 53) y envía los paquetes él mismo. Solo si las reglas
+	 * permiten Bluetooth, y nunca por un controlador virtual (hci_vhci).
+	 */
+	__s32 bt_fd;
+	__u16 bt_mtu;		/* 0: el del canal */
+	__u8 bt_bitpool;
+	__u8 relleno;
 };
 
 #define SIGNET_IOC_ESTADO	_IOR('S', 1, struct signet_estado)

@@ -39,6 +39,12 @@
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
 #include <crypto/aead.h>
+#include <linux/delay.h>
+#include <linux/net.h>
+#include <net/sock.h>
+#include <net/bluetooth/bluetooth.h>
+#include <net/bluetooth/hci_core.h>
+#include <net/bluetooth/l2cap.h>
 #include <sound/core.h>
 #include <sound/minors.h>
 #include <sound/pcm.h>
@@ -47,6 +53,7 @@
 #include "signet_autoridad.h"
 #include "signet_config.h"
 #include "signet_flac.h"
+#include "signet_sbc.h"
 #include "signet_marca.h"
 #include "signet_registro.h"
 #include "signet_uki.h"
@@ -112,6 +119,9 @@ struct signet_fd {
 	struct sl_marca marca;
 	void *mem_marca;	/* trabajo de la marca (sl_marca_memoria) */
 	s16 *cola;		/* el final de la canción que la marca retiene */
+	struct socket *bt;	/* Bluetooth: el canal L2CAP de audio, o NULL */
+	struct sl_a2dp *a2dp;	/* Bluetooth: codificador SBC y paquetes */
+	u64 bt_inicio;		/* ktime (ns) del primer paquete */
 };
 
 #define motivo(f, ...) snprintf((f)->motivo, sizeof((f)->motivo), __VA_ARGS__)
@@ -1710,6 +1720,101 @@ static int a_la_tarjeta(struct signet_fd *f, const s16 *pcm, size_t tramas)
 	return 0;
 }
 
+/*
+ * Bluetooth: el canal L2CAP tiene que estar conectado y no ir por un
+ * controlador virtual (hci_vhci): con uno, root se haría un auricular falso en
+ * software y se quedaría con el SBC, como con la tarjeta Loopback.
+ */
+static int abrir_bt(struct signet_fd *f, int fd, u16 mtu, u8 bitpool)
+{
+	struct socket *sock;
+	struct sock *sk;
+	struct l2cap_chan *chan;
+	int err, rc, conectado = 0;
+	u8 bus = HCI_VIRTUAL;
+	u16 omtu = 0;
+
+	sock = sockfd_lookup(fd, &err);
+	if (!sock) {
+		motivo(f, "Bluetooth: ese descriptor no es un socket");
+		return -EBADF;
+	}
+	sk = sock->sk;
+	if (!sk || sk->sk_family != AF_BLUETOOTH || sk->sk_protocol != BTPROTO_L2CAP ||
+	    sock->type != SOCK_SEQPACKET) {
+		motivo(f, "Bluetooth: ese socket no es un canal L2CAP");
+		rc = -EPROTOTYPE;
+		goto mal;
+	}
+	lock_sock(sk);
+	chan = l2cap_pi(sk)->chan;
+	if (sk->sk_state == BT_CONNECTED && chan && chan->conn && chan->conn->hcon &&
+	    chan->conn->hcon->hdev) {
+		conectado = 1;
+		bus = chan->conn->hcon->hdev->bus;
+		omtu = chan->omtu;
+	}
+	release_sock(sk);
+	if (!conectado) {
+		motivo(f, "Bluetooth: el canal L2CAP no está conectado");
+		rc = -ENOTCONN;
+		goto mal;
+	}
+	if (bus == HCI_VIRTUAL) {
+		motivo(f, "salida no permitida: el canal Bluetooth va por un controlador virtual");
+		rc = -EPERM;
+		goto mal;
+	}
+	if (!mtu || mtu > omtu)
+		mtu = omtu;
+	f->a2dp = kzalloc(sizeof(*f->a2dp), GFP_KERNEL);
+	if (!f->a2dp) {
+		rc = -ENOMEM;
+		goto mal;
+	}
+	rc = sl_a2dp_iniciar(f->a2dp, f->frecuencia, f->canales, bitpool ?: 53, mtu);
+	if (rc) {
+		motivo(f, "Bluetooth: SBC no admite %u Hz, %u canales, bitpool %u y MTU %u",
+		       f->frecuencia, f->canales, bitpool ?: 53, mtu);
+		goto mal;
+	}
+	f->bt = sock;
+	f->bt_inicio = 0;
+	return 0;
+mal:
+	kfree_sensitive(f->a2dp);
+	f->a2dp = NULL;
+	sockfd_put(sock);
+	return rc;
+}
+
+/* Envía un paquete A2DP, a ritmo: como mucho 150 ms por delante del audio. */
+static int al_bt(void *ctx, const u8 *p, size_t n)
+{
+	struct signet_fd *f = ctx;
+	struct msghdr msg = { .msg_flags = MSG_NOSIGNAL };
+	struct kvec v = { .iov_base = (void *)p, .iov_len = n };
+	u64 ahora = ktime_get_ns(), objetivo;
+	int r;
+
+	if (!f->bt_inicio)
+		f->bt_inicio = ahora;
+	objetivo = f->bt_inicio + div_u64((u64)f->a2dp->tiempo * NSEC_PER_SEC, f->frecuencia);
+	if (objetivo > ahora + 150 * NSEC_PER_MSEC)
+		msleep_interruptible((unsigned int)div_u64(objetivo - ahora - 150 * NSEC_PER_MSEC,
+							   NSEC_PER_MSEC));
+	r = kernel_sendmsg(f->bt, &msg, &v, 1, n);
+	return r < 0 ? r : 0;
+}
+
+/* La salida: la tarjeta de sonido o Bluetooth. */
+static int a_la_salida(struct signet_fd *f, s16 *pcm, size_t muestras)
+{
+	if (f->bt)
+		return sl_a2dp_meter(f->a2dp, pcm, muestras, al_bt, f);
+	return a_la_tarjeta(f, pcm, muestras);
+}
+
 /* -- Reproducir ---------------------------------------------------------------- */
 static void liberar_cancion(struct signet_fd *f)
 {
@@ -1719,6 +1824,12 @@ static void liberar_cancion(struct signet_fd *f)
 		f->pcm = NULL;
 		f->ss = NULL;
 	}
+	if (f->bt) {
+		sockfd_put(f->bt);
+		f->bt = NULL;
+	}
+	kfree_sensitive(f->a2dp);
+	f->a2dp = NULL;
 	if (f->aead) {
 		crypto_free_aead(f->aead);	/* borra la clave expandida */
 		f->aead = NULL;
@@ -1895,7 +2006,13 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 		rc = -ENOMEM;
 		goto fin;
 	}
-	rc = abrir_pcm(f, a.tarjeta, a.dispositivo);
+	if (a.bt_fd >= 0 && !(reglas[6] & SIGNET_REGLAS_BLUETOOTH)) {
+		motivo(f, "este lanzamiento no permite Bluetooth (reglas)");
+		rc = -EPERM;
+		goto fin;
+	}
+	rc = a.bt_fd >= 0 ? abrir_bt(f, a.bt_fd, a.bt_mtu, a.bt_bitpool) :
+	     abrir_pcm(f, a.tarjeta, a.dispositivo);
 	if (rc)
 		goto fin;
 	f->mem_marca = kvmalloc(sl_marca_memoria(f->canales), GFP_KERNEL);
@@ -1907,7 +2024,8 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 	sl_marca_iniciar(&f->marca, f->id, f->canales, f->mem_marca);
 	f->siguiente = 0;
 	f->abierto = true;
-	motivo(f, "sonando (nivel %s, dispositivo %s)", nombres[nivel], f->id);
+	motivo(f, "sonando%s (nivel %s, dispositivo %s)", f->bt ? " por Bluetooth" : "",
+	       nombres[nivel], f->id);
 	rc = 0;
 fin:
 	if (rc)
@@ -2015,15 +2133,18 @@ static ssize_t signet_write(struct file *file, const char __user *ubuf,
 		nmuestras = ct / (2 * f->canales);
 	}
 	sl_marca_aplicar(&f->marca, pcm, nmuestras);
-	rc = a_la_tarjeta(f, pcm, nmuestras);
+	rc = a_la_salida(f, pcm, nmuestras);
 	if (!rc && f->siguiente == f->ntramas - 1) {
 		/* la marca va SL_MARCA_RETARDO muestras por detrás: el final */
 		sl_marca_terminar(&f->marca, f->cola);
-		rc = a_la_tarjeta(f, f->cola, SL_MARCA_RETARDO);
+		rc = a_la_salida(f, f->cola, SL_MARCA_RETARDO);
 		memzero_explicit(f->cola, (size_t)SL_MARCA_RETARDO * f->canales * sizeof(s16));
+		if (!rc && f->bt)
+			rc = sl_a2dp_terminar(f->a2dp, al_bt, f);
 	}
 	if (rc) {
-		motivo(f, "error al escribir en la tarjeta (%zd)", rc);
+		motivo(f, "error al escribir en la %s (%zd)", f->bt ? "salida Bluetooth" : "tarjeta",
+		       rc);
 		goto borrar;
 	}
 	f->siguiente++;

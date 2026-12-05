@@ -23,7 +23,7 @@ prueba_registro: prueba_registro.c $(M)/signet_registro.c $(M)/signet_registro.h
 	$(CC) $(CFLAGS) -include string.h -o $@ prueba_registro.c $(M)/signet_registro.c -lcrypto
 
 clean:
-	rm -f prueba_nucleo prueba_registro prueba_tpm_real prueba_flac prueba_marca raices_tpm_real.h
+	rm -f prueba_nucleo prueba_registro prueba_tpm_real prueba_flac prueba_marca prueba_sbc raices_tpm_real.h
 
 # La autoridad de prueba es la misma que usa la VM (n2/vm/claves).
 AUTORIDAD ?= ../vm/claves/autoridad.pem
@@ -60,3 +60,7 @@ prueba_flac: prueba_flac.c $(M)/signet_flac.c $(M)/signet_flac.h $(M)/signet_pla
 # La marca del módulo, en espacio de usuario (véase prueba_marca.py).
 prueba_marca: prueba_marca.c $(M)/signet_marca.c $(M)/signet_marca.h $(M)/signet_seno.h $(M)/signet_plat.h
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ prueba_marca.c $(M)/signet_marca.c -lcrypto
+
+# El codificador SBC del módulo, en espacio de usuario (véase prueba_sbc.py).
+prueba_sbc: prueba_sbc.c $(M)/signet_sbc.c $(M)/signet_sbc.h $(M)/signet_sbc_tablas.h $(M)/signet_plat.h
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ prueba_sbc.c $(M)/signet_sbc.c

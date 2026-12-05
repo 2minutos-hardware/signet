@@ -309,8 +309,18 @@ A conforming player:
 4. MUST apply the watermark (section 8) before any output.
 5. MUST only send audio to outputs it can vouch for, and MUST NOT send it to
    virtual or loopback devices. The N2 reference module only allows the ALSA
-   drivers `HDA-Intel` and `USB-Audio`. Bluetooth outputs, which the rules
-   may allow (`bluetooth`), are not supported yet.
+   drivers `HDA-Intel` and `USB-Audio`.
+6. MAY send audio to Bluetooth (A2DP) only if the rules allow it
+   (`bluetooth`), and then MUST encode it inside the secure environment and
+   MUST NOT use a virtual controller (`hci_vhci`). At N2 the reference module
+   takes the connected L2CAP audio channel (from BlueZ's
+   `MediaTransport1.Acquire`), encodes SBC itself (8 subbands, 16 blocks,
+   loudness, joint stereo or mono, bitpool 53 by default) and sends the A2DP
+   media packets (RTP header, frame count, SBC frames, up to the channel MTU),
+   paced to at most 150 ms ahead of real time. Anything that can act as a
+   headset receives SBC: a lossy digital copy, watermarked. That is why the
+   label decides, and why a virtual controller, with which root could make a
+   fake headset in software, is refused like a loopback sound card.
 
 ## 10. Level N2 profile: TPM and measured boot
 
@@ -534,7 +544,8 @@ The reference module exposes `/dev/signet` with these ioctls:
 - `APROBAR_UKI`: self-approve a UKI signed by the foundation (10.5);
 - `IDENTIDAD`, `RETO`, `ATESTAR`, `COPIAR`: pairing (13.2, 13.3);
 - `CERRAR`: extend `leave-initrd`;
-- `ABRIR`: D's blobs, the licence, the rules and the ALSA output.
+- `ABRIR`: D's blobs, the licence, the rules and the ALSA output, or a
+  connected L2CAP channel for Bluetooth (9, item 6).
 - `REVOCACIONES`: the store's revocation list (13.6), kept until reboot.
 
 After `ABRIR`, encrypted frames are written with `write()` and played
@@ -846,7 +857,9 @@ characters plus a check character, in groups of four.
 - Listening tests of the watermark and a psychoacoustic model to adapt its
   strength; resistance to collusion of three or more devices and to attacks
   that know the scheme.
-- A secure audio path for N1 on real hardware, and Bluetooth at N2.
+- A secure audio path for N1 on real hardware; Bluetooth at N1; and, at N2,
+  registering the module's A2DP endpoint with BlueZ (the reference player
+  only connects an L2CAP channel itself) and testing with a real headset.
 
 ## 15. Test vectors
 

@@ -95,6 +95,9 @@ for m in "${ORDEN[@]}"; do
   echo "$n" >> "$R/m/orden"
 done
 zstd -q -d -f "$MODS/kernel/sound/drivers/snd-aloop.ko.zst" -o "$R/m/snd-aloop.ko"
+# Para el ataque del auricular Bluetooth falso (dos controladores virtuales).
+zstd -q -d -f "$MODS/kernel/net/bluetooth/bluetooth.ko.zst" -o "$R/m/bluetooth.ko"
+zstd -q -d -f "$MODS/kernel/drivers/bluetooth/hci_vhci.ko.zst" -o "$R/m/hci_vhci.ko"
 cp construccion/signet.ko construccion/signet_modificado.ko "$R/m/"
 cp construccion/signet-arranque "$R/bin/"
 echo "$VERSION" > "$R/etc/signet-version"

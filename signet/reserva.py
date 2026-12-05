@@ -38,6 +38,8 @@ class Reserva:
         self.bucle = None
 
     def __enter__(self):
+        if self.tarjeta < 0:            # no hay tarjeta (por ejemplo, Bluetooth)
+            return self
         try:
             import gi
             gi.require_version("Gio", "2.0")

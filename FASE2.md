@@ -694,6 +694,46 @@ atiende D-Bus en un hilo propio y contesta que no mientras suena. Una prueba
 con un bus privado y un servidor simulado que se comporta igual
 (`n2/pruebas/prueba_reserva.py`, en Actions) detecta ese fallo.
 
+## Bluetooth en N2
+
+En Linux, el audio A2DP lo codifica en SBC PipeWire, en espacio de usuario, y
+lo escribe en el canal L2CAP que le da BlueZ. En N2 el audio en claro no puede
+salir del kernel, así que lo hace el módulo:
+
+- **Codificador SBC propio** (`n2/modulo/signet_sbc.c`), con enteros: 8
+  subbandas, 16 bloques, asignación por sonoridad, estéreo conjunto o mono,
+  16 a 48 kHz. El prototipo del filtro de análisis es el de la especificación
+  A2DP (`generar_sbc.py`). `n2/pruebas/prueba_sbc.py` (en Actions) lo compara
+  con el de libsbc de BlueZ con la misma configuración: con la canción de
+  demo y con piano, rock y pop reales, a 44,1 y 48 kHz, en mono y estéreo y
+  con bitpool de 2 a 128, la SNR es la misma o un poco mejor (29 dB con la
+  demo a bitpool 53; 35 a 61 dB con música real), y el decodificador de
+  libsbc acepta todas las tramas (CRC incluido).
+- **Paquetes A2DP**: cabecera RTP, número de tramas y tramas SBC, sin pasar
+  del MTU del canal; probados con tres MTU (secuencia y marca de tiempo
+  seguidas, y las mismas tramas que sin empaquetar).
+- **En el módulo**: `ABRIR` acepta, en lugar de la tarjeta, un canal L2CAP
+  conectado (`bt_fd`). Solo si las reglas permiten Bluetooth (bit 1 de SGR1,
+  que hasta ahora no se aplicaba), y nunca por un controlador virtual
+  (`hci_vhci`): con uno, root se haría un auricular falso en software y se
+  quedaría con el SBC, como con la tarjeta Loopback (decidido así). Envía los
+  paquetes a ritmo, como mucho 150 ms por delante del audio.
+- **En la demo N2** (paso 4): un lanzamiento sin Bluetooth no suena por
+  Bluetooth (el módulo lo rechaza antes de mirar el canal). Para el auricular
+  falso se intentó usar `btvirt` de BlueZ (dos controladores virtuales), pero
+  no puede crearlos: los configura por debugfs, que lockdown=confidentiality
+  bloquea. Así que N2 ya se lo impide a root; aun así, root podría escribir
+  su propio emulador sin debugfs, y el módulo rechaza cualquier controlador
+  virtual, pero ese rechazo no se ha podido ejercitar en la VM.
+
+Lo que falta: en la VM no hay Bluetooth de verdad (ni virtual, con
+lockdown), así que el envío solo se ha probado fuera del kernel; y el reproductor se conecta él mismo por L2CAP
+(`n2-reproducir --l2cap`), cuando un auricular de verdad habla con BlueZ:
+falta registrar un punto final A2DP en BlueZ (`MediaEndpoint1`) y pedir el
+canal con `MediaTransport1.Acquire`. Cualquier cosa que haga de auricular
+recibe SBC, una copia digital con pérdidas y con la marca: por eso lo decide
+la discográfica.
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |

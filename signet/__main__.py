@@ -113,7 +113,7 @@ def cmd_masterizar(a):
                   "muestras_por_trama": MUESTRAS_POR_TRAMA, "muestras": len(pista)},
         "metadatos": {"titulo": a.titulo, "artista": a.artista},
         "reglas": {"nivel_minimo": a.nivel_minimo, "transferible": False,
-                   "bluetooth": True},
+                   "bluetooth": not a.sin_bluetooth},
     })
     tam = sum(len(t) for t in tramas)
     print(f"Máster cifrado ({a.codec}): {len(tramas)} tramas, {tam / 1e6:.2f} MB "
@@ -587,6 +587,19 @@ def _lista_mas_nueva(dir_disp, cab):
     return mejor
 
 
+def _conectar_l2cap(destino):
+    """DIRECCIÓN/PSM (por ejemplo 00:11:22:33:44:55/25) -> socket L2CAP conectado."""
+    import socket
+    direccion, _, psm = destino.partition("/")
+    s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+    try:
+        s.connect((direccion, int(psm or "25", 0)))
+    except OSError as e:
+        _fallo(f"no se ha podido conectar por L2CAP con {destino}: {e}")
+    print(f"  ✓ canal L2CAP con {destino}")
+    return s
+
+
 def cmd_n2_reproducir(a):
     from .n2 import ErrorModulo
     disp = _dispositivo(a.dispositivo)
@@ -609,15 +622,20 @@ def cmd_n2_reproducir(a):
         if lista:
             m.cargar_revocaciones(lista)
             print(f"  ✓ {m.estado()['motivo']}")
+        # Bluetooth: un canal L2CAP conectado, que se le da al módulo (él
+        # codifica SBC y envía los paquetes). En A2DP de verdad, el canal lo da
+        # BlueZ (MediaTransport1.Acquire); --l2cap conecta uno directamente.
+        canal = _conectar_l2cap(a.l2cap) if a.l2cap else None
         # En un escritorio, PipeWire tiene la tarjeta: se le pide mientras
         # suena (reserva de dispositivos por D-Bus) y se le devuelve al final.
-        with Reserva(a.tarjeta) as r:
+        with Reserva(-1 if canal else a.tarjeta) as r:
             if r.tenia:
                 print(f"  ✓ {r.tenia} ha soltado la tarjeta {a.tarjeta} mientras suena")
             try:
                 m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
                         licencia,
-                        formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp)
+                        formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp,
+                        bt_fd=canal.fileno() if canal else -1)
                 print(f"  ✓ el módulo ha abierto la canción: {m.estado()['motivo']}")
                 for t in tramas:
                     m.escribir_trama(t)
@@ -654,6 +672,8 @@ def main():
     x.add_argument("--titulo", default="Canción de prueba")
     x.add_argument("--artista", default="Artista de prueba")
     x.add_argument("--nivel-minimo", default="N3", choices=list(ORDEN_NIVELES))
+    x.add_argument("--sin-bluetooth", action="store_true",
+                   help="el lanzamiento no puede sonar por Bluetooth (reglas)")
     x.add_argument("--codec", default="flac", choices=list(formato.CODECS),
                    help="flac (sin pérdidas, cifrado selectivo; por defecto) o pcm_s16le")
     x.set_defaults(f=cmd_masterizar)
@@ -758,6 +778,8 @@ def main():
     x.add_argument("--tarjeta", type=int, default=0)
     x.add_argument("--disp", type=int, default=0)
     x.add_argument("--licencia", help="copia de la licencia para este dispositivo (emparejado)")
+    x.add_argument("--l2cap", help="suena por Bluetooth: DIRECCIÓN/PSM de un canal L2CAP "
+                   "(el módulo codifica SBC y envía los paquetes A2DP)")
     x.set_defaults(f=cmd_n2_reproducir)
 
     a = p.parse_args()

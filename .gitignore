@@ -22,6 +22,7 @@ n2/modulo/signet_fundacion.h
 n2/pruebas/prueba_nucleo
 n2/pruebas/prueba_flac
 n2/pruebas/prueba_marca
+n2/pruebas/prueba_sbc
 n2/pruebas/salida/
 n2/pruebas/salida_tpm_real/
 n2/pruebas/salida_emparejar/

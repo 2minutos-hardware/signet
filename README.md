@@ -173,9 +173,15 @@ Not shown:
   but nobody has yet checked by ear that it is inaudible. It also does not
   resist averaging copies from three or more devices, or attacks designed
   against this scheme.
-- **Bluetooth for N2.** (Coexistence with desktop sound servers is done: the
-  player borrows the sound card from PipeWire with the D-Bus device
-  reservation protocol, tested against the real WirePlumber.)
+- **Bluetooth with a real headset.** The kernel module can play over
+  Bluetooth when the label allows it: it encodes SBC itself (its encoder
+  matches BlueZ's libsbc) and sends the A2DP packets, and it refuses virtual
+  Bluetooth controllers like it refuses loopback cards. But there is no
+  Bluetooth in the test VM, so only the refusals have run in the kernel; the
+  player also still lacks the BlueZ endpoint that a headset would talk to.
+  (Coexistence with desktop sound servers is done: the player borrows the
+  sound card from PipeWire with the D-Bus device reservation protocol,
+  tested against the real WirePlumber.)
 
 ## Repository layout
 

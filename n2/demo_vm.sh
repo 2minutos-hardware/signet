@@ -77,6 +77,10 @@ $S masterizar "$C/original.wav" -o "$C/master_pcm" --titulo "Estreno exclusivo (
   --artista "Grupo Demo" --nivel-minimo N2 --codec pcm_s16le
 $S vender "$C/master_pcm" --discografica "$C/discografica" \
   --publica "$C/dispositivo/publica.pem" -o "$C/cancion_pcm.signet" >/dev/null
+$S masterizar "$C/original.wav" -o "$C/master_sin_bt" --titulo "Estreno sin Bluetooth" \
+  --artista "Grupo Demo" --nivel-minimo N2 --sin-bluetooth >/dev/null
+$S vender "$C/master_sin_bt" --discografica "$C/discografica" \
+  --publica "$C/dispositivo/publica.pem" -o "$C/cancion_sin_bt.signet" >/dev/null
 echo "  Tamaño del archivo: FLAC $(du -k "$C/cancion.signet" | cut -f1) KiB, PCM $(du -k "$C/cancion_pcm.signet" | cut -f1) KiB"
 
 titulo "4. Arranque normal (UKI v1): suena, y los ataques desde dentro fallan"

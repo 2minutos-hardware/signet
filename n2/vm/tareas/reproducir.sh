@@ -102,6 +102,36 @@ grep -i loopback /proc/asound/cards | head -1
 python3 -m signet n2-reproducir /salida/cancion.signet --dispositivo $D \
   --confianza /salida/firma.pub --tarjeta 1 | tail -1
 
+titulo "ATAQUE: sacar por Bluetooth un lanzamiento que no lo permite"
+python3 - <<'PY'
+import socket
+from signet import formato, n2
+cab, tramas, _, _ = formato.leer("/salida/cancion_sin_bt.signet")
+d = "/salida/dispositivo"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)   # las reglas se miran antes
+m = n2.Modulo()
+try:
+    m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
+            formato.unb64(cab["licencia"]["clave_envuelta"]),
+            formato.reglas_binarias(cab, len(tramas)), bt_fd=s.fileno())
+    print("  ‼ aceptado")
+except n2.ErrorModulo as e:
+    print("  ✓ rechazado:", e)
+PY
+
+titulo "ATAQUE: un auricular Bluetooth falso con controladores virtuales (btvirt)"
+insmod /m/bluetooth.ko 2>/dev/null; insmod /m/hci_vhci.ko 2>/dev/null
+btvirt -l2 >/tmp/btvirt.log 2>&1 &
+sleep 3
+if pgrep btvirt >/dev/null; then
+  echo "  ‼ btvirt funciona con lockdown=confidentiality: hay que probar aquí el rechazo del módulo"
+else
+  echo "  ✓ btvirt no puede crear sus controladores: los configura por debugfs, que"
+  echo "    lockdown=confidentiality bloquea. (El módulo además rechaza cualquier"
+  echo "    controlador virtual; eso no se puede ejercitar en esta VM.)"
+fi
+pkill btvirt 2>/dev/null
+
 titulo "ATAQUE: cambiar signet.ko por uno modificado"
 rmmod signet
 insmod /m/signet_modificado.ko 2>&1 | sed 's/^/  /' || true
