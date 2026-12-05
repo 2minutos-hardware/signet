@@ -173,7 +173,9 @@ Not shown:
   but nobody has yet checked by ear that it is inaudible. It also does not
   resist averaging copies from three or more devices, or attacks designed
   against this scheme.
-- **Bluetooth for N2,** and coexistence with desktop sound servers.
+- **Bluetooth for N2.** (Coexistence with desktop sound servers is done: the
+  player borrows the sound card from PipeWire with the D-Bus device
+  reservation protocol, tested against the real WirePlumber.)
 
 ## Repository layout
 

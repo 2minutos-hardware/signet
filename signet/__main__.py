@@ -598,6 +598,7 @@ def cmd_n2_reproducir(a):
     except formato.ErrorFormato as e:
         _fallo(e)
     print(f"  ✓ firma de la discográfica válida: «{cab['metadatos']['titulo']}» de {cab['metadatos']['artista']}")
+    from .reserva import ErrorReserva, Reserva
     m = _modulo()
     try:
         # Con --licencia, la copia hecha para este dispositivo al emparejarlo
@@ -608,16 +609,27 @@ def cmd_n2_reproducir(a):
         if lista:
             m.cargar_revocaciones(lista)
             print(f"  ✓ {m.estado()['motivo']}")
-        m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
-                licencia,
-                formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp)
-        print(f"  ✓ el módulo ha abierto la canción: {m.estado()['motivo']}")
-        for t in tramas:
-            m.escribir_trama(t)
+        # En un escritorio, PipeWire tiene la tarjeta: se le pide mientras
+        # suena (reserva de dispositivos por D-Bus) y se le devuelve al final.
+        with Reserva(a.tarjeta) as r:
+            if r.tenia:
+                print(f"  ✓ {r.tenia} ha soltado la tarjeta {a.tarjeta} mientras suena")
+            try:
+                m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
+                        licencia,
+                        formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp)
+                print(f"  ✓ el módulo ha abierto la canción: {m.estado()['motivo']}")
+                for t in tramas:
+                    m.escribir_trama(t)
+                print(f"  → {len(tramas)} tramas enviadas cifradas al kernel; el audio en claro "
+                      "no ha salido de él")
+            finally:
+                # Vacía la cola de la tarjeta y la cierra, antes de devolverla.
+                m.cerrar_descriptor()
     except ErrorModulo as e:
         _fallo(e)
-    print(f"  → {len(tramas)} tramas enviadas cifradas al kernel; el audio en claro no ha salido de él")
-    m.cerrar_descriptor()   # vacía la cola de la tarjeta
+    except ErrorReserva as e:
+        _fallo(e)
 
 
 def main():

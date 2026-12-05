@@ -27,7 +27,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
             swtpm swtpm-tools gnutls-bin tpm2-tools libtss2-tcti-swtpm0t64 \
-            libssl-dev python3-cryptography python3-numpy libflac12t64
+            libssl-dev python3-cryptography python3-numpy libflac12t64 \
+            dbus python3-gi gir1.2-glib-2.0
           swtpm --version | head -1
           tpm2_startup --version | head -1
 
@@ -36,6 +37,9 @@ jobs:
 
       - name: Marca de agua del módulo (igual que la de Python; detección tras ataques)
         run: python3 n2/pruebas/prueba_marca.py
+
+      - name: Reserva de la tarjeta frente al servidor de sonido (D-Bus, simulado)
+        run: dbus-run-session -- python3 n2/pruebas/prueba_reserva.py
 
       - name: Núcleo de signet.ko contra swtpm (21 pasos, ataques incluidos)
         run: n2/pruebas/prueba_nucleo.sh

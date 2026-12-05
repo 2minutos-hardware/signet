@@ -538,7 +538,11 @@ The reference module exposes `/dev/signet` with these ioctls:
 - `REVOCACIONES`: the store's revocation list (13.6), kept until reboot.
 
 After `ABRIR`, encrypted frames are written with `write()` and played
-directly by the kernel through ALSA. No ioctl returns S, the content key or
+directly by the kernel through ALSA. On a desktop the sound server (PipeWire,
+PulseAudio) holds the ALSA device, so the player first asks for it with the
+D-Bus device reservation protocol (`org.freedesktop.ReserveDevice1.AudioN`,
+as JACK does), keeps answering "no" to release requests while playing, and
+gives it back after closing the device. No ioctl returns S, the content key or
 decrypted audio.
 
 ## 11. Level N1 profile: TEE

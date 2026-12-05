@@ -673,6 +673,27 @@ pone su reto para resolver el del otro. Queda un caso: quien recibe sin
 haber visto nunca una lista tan nueva como la revocación (el que compra algo
 nuevo en la tienda la recibe).
 
+## Convivir con PipeWire
+
+En un escritorio, PipeWire tiene abiertas las salidas de ALSA, y `signet.ko`,
+que escribe en ALSA desde el kernel, recibía «ocupado» (`EBUSY`). El
+reproductor (`n2-reproducir`) usa ahora el protocolo estándar de reserva de
+dispositivos de audio por D-Bus (`org.freedesktop.ReserveDevice1.AudioN`, el
+de JACK), que WirePlumber y PulseAudio respetan (`signet/reserva.py`): pide la
+tarjeta con prioridad alta, el servidor la suelta y la cierra, el módulo la
+abre, y al terminar (después de cerrar el módulo) se devuelve.
+
+Probado contra el WirePlumber 0.5 de verdad de este portátil: sin reserva,
+`hw:2,0` da «ocupado»; con ella, WirePlumber la suelta en 0,14 s, se abre
+directamente y, al devolverla, la recupera y vuelve la salida de los
+altavoces. La primera versión no atendía D-Bus mientras tenía la tarjeta:
+WirePlumber, al ver que alguien la tenía, le pidió que se la devolviera, no
+recibió respuesta, dio el intento por fallido y no la volvió a coger (el
+escritorio se quedó sin sonido hasta reiniciar WirePlumber). Ahora la reserva
+atiende D-Bus en un hilo propio y contesta que no mientras suena. Una prueba
+con un bus privado y un servidor simulado que se comporta igual
+(`n2/pruebas/prueba_reserva.py`, en Actions) detecta ese fallo.
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |
