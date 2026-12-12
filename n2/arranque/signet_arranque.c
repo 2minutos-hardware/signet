@@ -44,7 +44,7 @@
  *   Con SIGNET_PIN, antes de copiar, transferir o desemparejar se desbloquea
  *   el módulo con ese PIN (si el dueño puso uno, sin él no dejan).
  *   signet-arranque revocaciones LISTA
- *       da al módulo la lista de revocaciones de la tienda (SGL1, viene con
+ *       da al módulo la lista de revocaciones de la tienda (SGD1, viene con
  *       las compras); la guarda hasta el próximo arranque. Con SIGNET_LISTA,
  *       se da antes de cualquier otra orden.
  *   signet-arranque desemparejar DIR_B RECIBO|-

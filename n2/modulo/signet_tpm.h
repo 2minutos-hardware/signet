@@ -485,7 +485,7 @@ int sl_pin_puesto(struct sl_tpm *t, const u8 secreto[SL_TAM_SECRETO]);
 
 /*
  * Lista de revocaciones de la tienda (SPEC 13.6):
- *   "SGL1" || versión (u32) || n (u32) || n IDs de dispositivo (8 bytes, en
+ *   "SGD1" || versión (u32) || n (u32) || n IDs de dispositivo (8 bytes, en
  *   orden estrictamente creciente) || firma (256)
  * firmada por la tienda (RSASSA-PKCS1-v1_5, SHA-256) sobre
  *   "signet-revocaciones" || SHA-256(versión || n || IDs).

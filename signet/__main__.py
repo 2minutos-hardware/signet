@@ -577,7 +577,7 @@ def _lista_mas_nueva(dir_disp, cab):
         candidatas.append(guardada)
     if "revocaciones" in cab:
         candidatas.append(formato.unb64(cab["revocaciones"]))
-    candidatas = [b for b in candidatas if len(b) >= 12 and b[:4] == b"SGL1"]
+    candidatas = [b for b in candidatas if len(b) >= 12 and b[:4] == b"SGD1"]
     if not candidatas:
         return None
     mejor = max(candidatas, key=lambda b: struct.unpack(">I", b[4:8])[0])

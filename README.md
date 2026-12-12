@@ -21,7 +21,8 @@ device.
 > Status: **research prototype.** Almost everything below runs in emulators
 > (swtpm, QEMU); the N2 TPM core has also run on a real TPM (AMD Pluton).
 > Nothing here has been security-reviewed, and it is not meant to protect
-> real content yet.
+> real content yet. **If you know TPMs, measured boot, the Linux kernel,
+> TEEs or audio watermarking, [here is what we would like you to look at](REVIEW.md).**
 
 **Specification:** [SPEC.md](SPEC.md), version 0.1 (draft). It covers the
 file format, the licence, the watermark, and the N2 and N1 profiles, with
@@ -215,7 +216,7 @@ is run by hand.
 All on Ubuntu 26.10 (x86-64).
 
 ```bash
-sudo apt install tpm2-tools swtpm swtpm-tools python3-numpy python3-cryptography
+sudo apt install tpm2-tools swtpm swtpm-tools python3-numpy python3-cryptography libflac14
 ```
 
 ```bash

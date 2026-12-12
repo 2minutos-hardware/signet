@@ -136,7 +136,7 @@ class Modulo:
         self._ioctl(IOC_REVOCAR, _Revocar(self._blob(revocacion)))
 
     def cargar_revocaciones(self, lista: bytes):
-        """La lista de revocaciones de la tienda (SGL1), que viene con las compras."""
+        """La lista de revocaciones de la tienda (SGD1), que viene con las compras."""
         self._ioctl(IOC_REVOCACIONES, self._blob(lista))
 
     def cerrar_fase(self):

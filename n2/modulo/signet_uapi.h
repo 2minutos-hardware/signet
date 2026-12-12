@@ -140,7 +140,7 @@ struct signet_aprobar_uki {
 #define SIGNET_IOC_IDENTIDAD	_IOWR('S', 13, struct signet_blob)
 
 /*
- * Lista de revocaciones de la tienda (SGL1, SPEC 13.6), con S: el módulo
+ * Lista de revocaciones de la tienda (SGD1, SPEC 13.6), con S: el módulo
  * comprueba su firma con la clave de la tienda que lleva compilada, no acepta
  * una más vieja que la ya vista (lo apunta en el estado del TPM) y la guarda
  * hasta el próximo arranque. Hace falta para abrir las compras que la exigen

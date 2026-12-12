@@ -130,7 +130,7 @@ signature covers.
 | `licencia.dispositivo` | the device ID (6.2) the licence is for |
 | `licencia.clave_envuelta` | the wrapped content key (6.3), base64 |
 | `reglas.revocaciones` | optional: the version of the store's revocation list the purchase requires (13.6) |
-| `revocaciones` | optional: that list (SGL1), base64 |
+| `revocaciones` | optional: that list (SGD1), base64 |
 
 The label signs the whole file, licence included, so the store signs on the
 label's behalf (or holds a label-delegated key). Players MUST verify the
@@ -577,8 +577,10 @@ decrypted audio.
 ## 12. Security considerations
 
 - **The analogue hole** cannot be closed, so the design makes copying
-  traceable rather than impossible. The watermark in v0.1 is a demonstration
-  and is not yet robust (section 14).
+  traceable rather than impossible. The watermark (section 8) has been
+  tested against common transformations with real music, but not by ear,
+  not against collusion of three or more devices, and not against attacks
+  designed for it (section 14).
 - **A compromised authority key** allows booting any image with access to S
   on every N2 device. Authorities SHOULD keep this key in an HSM, as
   distributions do for their Secure Boot keys.
@@ -594,7 +596,8 @@ decrypted audio.
 - **Denial of service** is always possible: deleting the blobs or the
   counter locks the device, which then needs re-provisioning. Recovering
   purchases after that relies on the personal key (section 13).
-- Everything has been tested in emulators only (QEMU, OVMF, swtpm, OP-TEE).
+- Everything has been tested in emulators (QEMU, OVMF, swtpm, OP-TEE),
+  except the N2 TPM core, which has also run on a real TPM (an AMD Pluton).
 
 ## 13. Ownership: personal key, pairing and transfer (draft)
 
@@ -814,7 +817,7 @@ In the reference module:
   compiled in (as it has the authority's):
 
   ```
-  "SGL1" || version (u32) || n (u32) || n device IDs (8 bytes each, the
+  "SGD1" || version (u32) || n (u32) || n device IDs (8 bytes each, the
   binary form of 6.2, strictly increasing) || signature (256)
   ```
 

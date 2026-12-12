@@ -637,7 +637,7 @@ colusión de tres o más dispositivos.
 La tienda revoca la llave de quien la pierde (al recuperar con la frase) o
 denuncia un robo. Antes solo lo publicaba; ahora los módulos lo aplican:
 
-- **Lista firmada con versión** (`SGL1`): los IDs revocados, en orden, y la
+- **Lista firmada con versión** (`SGD1`): los IDs revocados, en orden, y la
   firma RSA-2048 de la tienda. La parte pública de esa clave va compilada en
   el módulo (`signet_tienda.h`, de `n2/vm/claves/tienda.pem` en las pruebas),
   y la firma la comprueba el TPM, como las de la autoridad.

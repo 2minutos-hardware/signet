@@ -12,7 +12,7 @@ emparejar, prestar o vender entre llaves, nunca.
 - Recuperar: con la frase, el dueño prueba que es T; la tienda le vende otra
   vez, a la llave nueva, lo que sigue siendo suyo, y publica la revocación de
   la llave vieja, firmada.
-- Las revocaciones forman una lista con versión (SGL1), firmada con la clave
+- Las revocaciones forman una lista con versión (SGD1), firmada con la clave
   RSA de la tienda (revocaciones.pem) que llevan compilada los módulos. Viaja
   con cada compra, y las reglas de la compra exigen esa versión: quien compra
   algo nuevo tiene que darle la lista a su módulo, que no acepta luego una más
@@ -201,18 +201,18 @@ def clave_revocaciones(dir_tienda):
 
 
 def lista_binaria(ids, version: int, clave) -> bytes:
-    """SGL1: versión, n, IDs (8 bytes, en orden) y la firma de la tienda sobre
+    """SGD1: versión, n, IDs (8 bytes, en orden) y la firma de la tienda sobre
     "signet-revocaciones" || SHA-256(versión || n || IDs)."""
     cuerpo = struct.pack(">II", version, len(ids)) + b"".join(sorted(set(ids)))
     if len(set(ids)) != len(ids):
         raise ErrorTienda("IDs repetidos")
     mensaje = b"signet-revocaciones" + hashlib.sha256(cuerpo).digest()
-    return b"SGL1" + cuerpo + clave.sign(mensaje, padding.PKCS1v15(), hashes.SHA256())
+    return b"SGD1" + cuerpo + clave.sign(mensaje, padding.PKCS1v15(), hashes.SHA256())
 
 
 def leer_lista(b: bytes, publica) -> tuple:
-    """(versión, [IDs en hex]) de una lista SGL1 con la firma comprobada."""
-    if b[:4] != b"SGL1" or len(b) < 12 + 256:
+    """(versión, [IDs en hex]) de una lista SGD1 con la firma comprobada."""
+    if b[:4] != b"SGD1" or len(b) < 12 + 256:
         raise ErrorTienda("no es una lista de revocaciones")
     version, n = struct.unpack(">II", b[4:12])
     if len(b) != 12 + 8 * n + 256:

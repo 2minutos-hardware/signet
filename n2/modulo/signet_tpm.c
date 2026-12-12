@@ -3507,7 +3507,7 @@ int sl_leer_lista(const u8 *b, size_t n, struct sl_lista *l)
 	u8 h[19 + 32];
 	u32 i;
 
-	if (n < SL_TAM_LISTA(0) || memcmp(b, "SGL1", 4))
+	if (n < SL_TAM_LISTA(0) || memcmp(b, "SGD1", 4))
 		return SL_E_LISTA;
 	l->version = be32_de(b + 4);
 	l->n = be32_de(b + 8);
