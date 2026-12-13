@@ -970,6 +970,19 @@ characters plus a check character, in groups of four.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.
 - Distribution and revocation of label keys and of device keys.
+- **Several stores and the revocation list.** The module has one store's
+  public key compiled in to verify the list of revoked devices (13.6). With
+  several stores, the options are: one key per store, each with its own list
+  and version; a common revocation service that signs a single list; or each
+  label signing the list for its releases. It also has to be decided who may
+  revoke whom: a store should not be able to revoke the device of someone who
+  never bought from it.
+- **A store that closes.** What was bought there still plays, and can still
+  be paired, lent and resold locally, but it can no longer be recovered if
+  the personal key is lost, because only the store knows what belongs to
+  whom (13.6). Possible answers: the store deposits its sales records with
+  the label or a third party; several stores share them; or the label can
+  perform recovery itself.
 - Re-sealing O after an SBAT policy change (10.6).
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.

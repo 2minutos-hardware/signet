@@ -221,6 +221,9 @@ use with a scheme like this?
   can still be sold to by a stolen key, offline.
 - Label keys and device keys are not distributed or revoked in any standard
   way yet ([SPEC §14](SPEC.md#14-not-yet-specified)).
+- The module accepts revocation lists from a single store, and recovery
+  depends on the store that made the sale: if it closes, its purchases can
+  no longer be recovered ([SPEC §14](SPEC.md#14-not-yet-specified)).
 
 ## Running it
 
