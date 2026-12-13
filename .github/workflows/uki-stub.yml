@@ -1,0 +1,62 @@
+# ¿El PCR 11 que calcula la autoaprobación de UKI (n2/modulo/signet_uki.c) es
+# el que deja systemd-stub de verdad? Construye UKI normales y raras con los
+# stubs de varias distribuciones, las arranca en QEMU + OVMF + swtpm y compara
+# (n2/pruebas/uki/comparar_stub.py). No usa secretos.
+name: UKI frente a systemd-stub
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - n2/modulo/signet_uki.c
+      - n2/pruebas/uki/**
+      - .github/workflows/uki-stub.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uki-stub-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  comparar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: ubuntu:26.10
+      options: --device /dev/kvm
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Paquetes
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends \
+            ca-certificates curl xz-utils build-essential libssl-dev openssl \
+            python3 qemu-system-x86 ovmf-generic swtpm sbsigntool busybox-static \
+            systemd-boot-efi
+          V=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+          apt-get install -y -q --no-install-recommends "$V"
+          cp "/boot/vmlinuz-${V#linux-image-}" /vmlinuz
+          ls -l /dev/kvm
+          dpkg -L busybox-static | grep -i busybox
+          B=$(dpkg -L busybox-static | grep -E '/busybox[^/]*$' | while read -r f; do
+                if [ -f "$f" ] && [ -x "$f" ]; then echo "$f"; fi; done | head -1)
+          test -n "$B"
+          echo "BUSYBOX=$B" >> "$GITHUB_ENV"; echo "busybox: $B"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Stubs de systemd de varias distribuciones
+        run: n2/pruebas/uki/stubs.sh stubs
+
+      - name: Comparar
+        run: |
+          gcc -O2 -I n2/modulo n2/pruebas/prueba_uki.c n2/modulo/signet_uki.c -lcrypto -o prueba_uki
+          python3 n2/pruebas/uki/comparar_stub.py --kernel /vmlinuz --prueba ./prueba_uki \
+            --busybox "$BUSYBOX" stubs/*.efi 2>&1 | tee comparacion.txt

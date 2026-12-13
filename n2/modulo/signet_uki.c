@@ -14,10 +14,23 @@ static u32 le32(const u8 *p)
 	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
 }
 
-/* Las secciones que mide systemd-stub en el PCR 11, en su orden. */
-static const char *const medidas[] = {
-	".linux", ".osrel", ".cmdline", ".initrd", ".ucode", ".splash", ".dtb",
-	".uname", ".sbat", ".pcrpkey", ".dtbauto", ".hwids", ".efifw",
+/*
+ * Las secciones que mide systemd-stub en el PCR 11, en su orden, y desde qué
+ * versión del stub (comprobado arrancando UKI con los stubs de systemd 255,
+ * 257, 261 y 263: n2/pruebas/uki/comparar_stub.py). ".dtbauto", ".hwids" y
+ * ".efifw" (257 y 258) eligen entre varias según el equipo: no se aceptan.
+ */
+static const struct {
+	const char *nombre;
+	u32 desde;
+} medidas[] = {
+	{ ".linux", 0 }, { ".osrel", 0 }, { ".cmdline", 0 }, { ".initrd", 0 },
+	{ ".ucode", 256 }, { ".splash", 0 }, { ".dtb", 0 }, { ".uname", 0 },
+	{ ".sbat", 0 }, { ".pcrpkey", 0 },
+};
+
+static const char *const rechazadas[] = {
+	".profile", ".dtbauto", ".hwids", ".efifw",
 };
 
 struct seccion {
@@ -32,6 +45,27 @@ static void extender(u8 pcr[32], const u8 *datos, size_t n)
 	memcpy(b, pcr, 32);
 	sl_sha256(datos, n, b + 32);
 	sl_sha256(b, 64, pcr);
+}
+
+/* La versión del stub, de su sección ".sdmagic":
+ * "#### LoaderInfo: systemd-stub 261.3-0ubuntu3 ####". */
+static int version_stub(const u8 *d, size_t n, u32 *v)
+{
+	static const char marca[] = "LoaderInfo: systemd-stub ";
+	size_t i, l = sizeof(marca) - 1;
+	u32 r = 0;
+
+	for (i = 0; i + l < n; i++)
+		if (!memcmp(d + i, marca, l))
+			break;
+	if (i + l >= n)
+		return -EINVAL;
+	for (i += l; i < n && d[i] >= '0' && d[i] <= '9' && r < 100000; i++)
+		r = r * 10 + (d[i] - '0');
+	if (!r)
+		return -EINVAL;
+	*v = r;
+	return 0;
 }
 
 static int version_de(const u8 *d, size_t n, u32 *v)
@@ -52,7 +86,8 @@ static int version_de(const u8 *d, size_t n, u32 *v)
 int sl_uki_examinar(const u8 *pe, size_t n, struct sl_uki *u)
 {
 	struct seccion s[MAX_SECCIONES];
-	int orden[MAX_SECCIONES], ns, i, j, hay_version = 0;
+	int orden[MAX_SECCIONES], ns, i, j, k, hay_version = 0;
+	u32 stub = 0;
 	size_t pe_off, opt, dirs, cab, sec, suma, cert_pos, cert_tam;
 	void *h;
 
@@ -133,25 +168,46 @@ int sl_uki_examinar(const u8 *pe, size_t n, struct sl_uki *u)
 	u->firma = pe + cert_pos + 8;
 	u->nfirma = le32(pe + cert_pos) - 8;
 
-	/* PCR 11 en enter-initrd, como systemd-measure. */
+	/* El stub y su versión: qué secciones mide depende de ella. */
+	for (i = 0; i < ns && strcmp(s[i].nombre, ".sdmagic"); i++)
+		;
+	if (i == ns || version_stub(pe + s[i].pos, s[i].tam_virtual < s[i].tam_bruto ?
+				    s[i].tam_virtual : s[i].tam_bruto, &stub))
+		return -EINVAL;
+	for (i = 0; i < ns; i++)
+		for (j = 0; j < (int)(sizeof(rechazadas) / sizeof(rechazadas[0])); j++)
+			if (!strcmp(s[i].nombre, rechazadas[j]))
+				return -EINVAL;
+
+	/* PCR 11 en enter-initrd, como systemd-stub. */
 	memset(u->pcr11, 0, 32);
 	for (j = 0; j < (int)(sizeof(medidas) / sizeof(medidas[0])); j++) {
-		for (i = 0; i < ns && strcmp(s[i].nombre, medidas[j]); i++)
-			;
-		if (i == ns)
+		const char *nombre = medidas[j].nombre;
+
+		/* Una sección medida repetida: systemd 255 mide la última y los
+		 * stubs nuevos la primera. No se acepta. (El nombre se compara hasta
+		 * el primer NUL, como systemd: ".osrel\0Z" es ".osrel".) */
+		for (i = 0, k = -1; i < ns; i++)
+			if (!strcmp(s[i].nombre, nombre)) {
+				if (k >= 0)
+					return -EINVAL;
+				k = i;
+			}
+		if (k < 0 || stub < medidas[j].desde)
 			continue;
 		/* systemd mide el tamaño virtual; si fuera mayor que lo que hay en el
-		 * archivo, rellenaría con ceros: no se acepta. */
-		if (s[i].tam_virtual > s[i].tam_bruto)
+		 * archivo, rellenaría con ceros: no se acepta. Una sección vacía no
+		 * la mide ningún stub. */
+		if (s[k].tam_virtual > s[k].tam_bruto)
 			return -EINVAL;
-		extender(u->pcr11, (const u8 *)medidas[j], strlen(medidas[j]) + 1);
-		extender(u->pcr11, pe + s[i].pos, s[i].tam_virtual);
+		if (!s[k].tam_virtual)
+			continue;
+		extender(u->pcr11, (const u8 *)nombre, strlen(nombre) + 1);
+		extender(u->pcr11, pe + s[k].pos, s[k].tam_virtual);
 	}
 	extender(u->pcr11, (const u8 *)"enter-initrd", 12);
 
 	for (i = 0; i < ns; i++) {
-		if (!strcmp(s[i].nombre, ".profile"))
-			return -EINVAL;		/* UKI con varios perfiles: no */
 		if (!strcmp(s[i].nombre, ".signet")) {
 			if (version_de(pe + s[i].pos, s[i].tam_virtual < s[i].tam_bruto ?
 				       s[i].tam_virtual : s[i].tam_bruto, &u->version))
