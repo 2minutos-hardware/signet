@@ -24,10 +24,17 @@ the song key or the decrypted audio from the operating system, root
 included (levels N2 and N1); an unapproved or rolled-back boot image (N2);
 a passive or active attacker on the bus between the CPU and the TPM (N2).
 
-**Not protected against:** recording what comes out of the speakers, which
-is unavoidable. Every device adds a watermark derived from its ID, so a leak
-points at the device that played it. Invasive physical attacks on the TPM or
-the SoC are out of scope.
+**Not protected against:**
+- recording what comes out of the speakers, which is unavoidable. Every
+  device adds a watermark keyed by a per-device secret, so a leak points at
+  the device that played it (the store can compute any device's mark, so it
+  does not prove, on its own, who leaked);
+- at N2, a digital copy from an output the player cannot tell apart from a
+  real one: a USB gadget posing as a sound card, or an HDMI capture device
+  (HDMI audio also uses the `HDA-Intel` driver). It still carries the mark;
+- at N2, a kernel bug that discloses memory, or DMA without a strict IOMMU:
+  the trusted computing base is the whole kernel, not only the module;
+- invasive physical attacks on the TPM or the SoC.
 
 **Principle:** all security rests on keys held in hardware; there are no
 secret algorithms, and everything is public (code under GPL-2.0, the
@@ -177,7 +184,15 @@ is ±1 dB? What are the obvious attacks we have not tried?
 
 ## Known gaps
 
-- No real hardware beyond the TPM core; no listening tests of the watermark.
+- No real hardware beyond the TPM core; no listening tests of the watermark,
+  and no tests yet against removal attacks designed for it (per-tile
+  dithering, non-uniform time warping, pitch shifts without tempo changes,
+  the median of several copies).
+- At N2, USB and HDMI outputs allow a digital copy (with the watermark); they
+  should probably be allowed only when the label permits digital outputs, as
+  Bluetooth is.
+- The kernel code that parses untrusted input is not fuzzed in CI (only the
+  FLAC decoder, by hand); the UKI parser and TPM responses not at all.
 - At N1, no device attestation and no real secure audio path.
 - Bluetooth at N2 has only been tested outside the kernel (there is no
   Bluetooth in the test VM), and the player does not yet register an A2DP

@@ -41,10 +41,19 @@ it leaks.
   application; reading the song key or the decrypted audio from the operating
   system (at N2 and N1); an unapproved or rolled-back boot image (N2); a
   passive or active attacker on the bus between CPU and TPM (N2).
-- **Not protected against:** recording what comes out of the speakers. That
-  is unavoidable, so every device marks its output (section 8) and a leak can
-  be traced to the device that played it. Invasive physical attacks on the
-  TPM or SoC are out of scope.
+- **Not protected against:**
+  - recording what comes out of the speakers. That is unavoidable, so every
+    device marks its output (section 8), and a leak points at the device that
+    played it (it does not prove, on its own, who leaked it);
+  - a digital copy taken from an output that the player cannot tell apart
+    from a real one: at N2, a USB "sound card" that is really a computer
+    (a USB gadget), or an HDMI capture device (see 9 and 12). Such a copy
+    still carries the watermark;
+  - at N2, a bug in the Linux kernel that lets an attacker read kernel
+    memory, or a device that reads memory by DMA where the IOMMU does not
+    stop it: the whole kernel is in the trusted computing base, not only the
+    module;
+  - invasive physical attacks on the TPM or SoC.
 - **Principle:** security rests on keys held in hardware the user already
   has (a TPM 2.0 or a TrustZone TEE), never on secret algorithms. Everything
   in this document is public.
@@ -336,7 +345,14 @@ A conforming player:
 4. MUST apply the watermark (section 8) before any output.
 5. MUST only send audio to outputs it can vouch for, and MUST NOT send it to
    virtual or loopback devices. The N2 reference module only allows the ALSA
-   drivers `HDA-Intel` and `USB-Audio`.
+   drivers `HDA-Intel` and `USB-Audio`. That is a weak filter: it looks at the
+   driver, not at what consumes the samples. A USB gadget (a small computer
+   presenting itself as a USB sound card) passes as `USB-Audio`, and the HDMI
+   and DisplayPort outputs of a graphics card also use `HDA-Intel`, so a
+   cheap HDMI capture device gets the audio digitally. Only the analogue
+   outputs of the internal codec cannot be captured digitally without
+   opening the hardware. Treating USB and HDMI outputs like Bluetooth (only
+   if the rules allow digital outputs) is not specified yet (section 14).
 6. MAY send audio to Bluetooth (A2DP) only if the rules allow it
    (`bluetooth`), and then MUST encode it inside the secure environment and
    MUST NOT use a virtual controller (`hci_vhci`). At N2 the reference module
@@ -607,7 +623,27 @@ decrypted audio.
   traceable rather than impossible. The watermark (section 8) has been
   tested against common transformations with real music, but not by ear,
   not against collusion of three or more devices, and not against attacks
-  designed for it (section 14).
+  designed for it (below and section 14).
+- **The trusted computing base at N2 is the whole Linux kernel**, plus any
+  device that can read memory by DMA if the IOMMU does not restrict it.
+  `lockdown=confidentiality` keeps user space, root included, out of kernel
+  memory, but not a kernel bug that discloses memory, nor a malicious
+  Thunderbolt or PCIe device on a machine without a strict IOMMU. The module
+  protects against a modified kernel or module (Secure Boot, approvals), not
+  against a legitimate kernel with a vulnerability. Code that runs in the
+  kernel on attacker-controlled input (the FLAC decoder, the UKI parser for
+  self-approval, the PCR 7 event-log replay, responses from the TPM) is the
+  most likely place for such a bug. N1 has a much smaller TCB (the TEE).
+- **Digital outputs.** See 9, item 5: at N2 a recording made from a USB
+  gadget or an HDMI capture device is digital and lossless (with the
+  watermark), which makes removal attacks on the watermark easier than from
+  an analogue recording.
+- **The watermark points at a device but does not prove who leaked.** Its
+  key is secret (6.4), so a third party cannot stamp another device's mark,
+  but the store can compute any device's mark. It has not been tested
+  against removal attacks designed for this scheme, such as per-tile
+  dithering in the marked bands, non-uniform time warping, pitch changes
+  without tempo changes, or the median of several copies.
 - **A compromised authority key** allows booting any image with access to S
   on every N2 device. Authorities SHOULD keep this key in an HSM, as
   distributions do for their Secure Boot keys.
@@ -877,6 +913,11 @@ characters plus a check character, in groups of four.
 
 ## 14. Not yet specified
 
+- Restricting USB and HDMI audio outputs at N2 to releases that allow
+  digital outputs (as Bluetooth is), since the player cannot tell a real
+  device from a capturing one (9, item 5).
+- Fuzzing, in continuous integration, of the code that runs in the kernel on
+  untrusted input (12).
 - Lossy codecs (Opus), and FLAC above 16 bits per sample.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.

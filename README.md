@@ -166,10 +166,19 @@ Not shown:
   counter, and the attacks. The kernel module, Secure Boot and N1 still run
   in emulators (QEMU, OVMF, OP-TEE); emulated secure storage uses a fixed
   hardware unique key.
-- **Physical attacks** on the TPM or the SoC. An active attacker on the bus
-  can't read secrets, because sessions are salted to the certified EK. PCR
-  and counter reads aren't authenticated yet, though, so such an attacker
-  could make the module skip a revocation step.
+- **Physical attacks** on the TPM or the SoC. (An active attacker on the
+  TPM bus is covered: sessions are salted to the certified EK, and PCR and
+  counter reads are authenticated.)
+- **Protection against digital copies through USB or HDMI.** At N2 the
+  module allows the `HDA-Intel` and `USB-Audio` drivers, but a small
+  computer posing as a USB sound card, or an HDMI capture device on a
+  graphics card's HDMI output (which also uses `HDA-Intel`), receives the
+  audio digitally, with the watermark. Only the internal analogue outputs
+  can't be captured that way.
+- **Protection against kernel bugs and DMA.** At N2 the whole Linux kernel
+  is trusted, not only the module: a kernel bug that leaks memory, or a
+  device reading memory by DMA without a strict IOMMU, would expose the
+  device secret and the song keys.
 - **A real secure audio path for N1.** The secure UART stands in for an I2S
   interface assigned to the secure world.
 - **Listening tests of the watermark.** It sits about 27 dB below the music,
