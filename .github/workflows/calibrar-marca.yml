@@ -12,6 +12,9 @@ on:
         default: calibrar
         type: choice
         options: [calibrar, banco, dedicados]
+      alfa:
+        description: "fuerza de la marca en dB para los bancos (vacío: la actual)"
+        default: ""
       segundos:
         description: "duración de las grabaciones para calibrar"
         default: "30"
@@ -41,11 +44,11 @@ jobs:
 
       - name: Banco de ataques habituales (con colusión)
         if: inputs.tarea == 'banco'
-        run: python3 marca/banco.py --colusion 2>/dev/null | tee resultado.txt
+        run: python3 marca/banco.py --colusion ${{ inputs.alfa && format('--alfa {0}', inputs.alfa) || '' }} 2>/dev/null | tee resultado.txt
 
       - name: Banco de ataques dedicados
         if: inputs.tarea == 'dedicados'
-        run: python3 marca/banco.py --dedicados 2>/dev/null | tee resultado.txt
+        run: python3 marca/banco.py --dedicados ${{ inputs.alfa && format('--alfa {0}', inputs.alfa) || '' }} 2>/dev/null | tee resultado.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

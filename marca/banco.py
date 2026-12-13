@@ -162,12 +162,13 @@ def _coste(x, g):
 
 
 def procesar(trabajo):
-    nombre, esquema, segundos, colusion, dedicados = trabajo
+    nombre, esquema, segundos, colusion, dedicados, alfa = trabajo
+    fuerza = {} if alfa is None else {"alfa": alfa}
     _cargar(esquema)
     x, _ = audio.leer_wav(os.path.join(AQUI, "musica", nombre + ".wav"))
     ini = min(30 * FR, max(0, len(x) - int(segundos * FR)))
     x = x[ini:ini + int(segundos * FR)]
-    y = audio_marca.incrustar(x, ID)
+    y = audio_marca.incrustar(x, ID, **fuerza)
     w = y - x
     calidad = 10 * np.log10(np.sum(x ** 2) / np.sum(w ** 2))
     filas = {}
@@ -178,7 +179,7 @@ def procesar(trabajo):
         filas[n] = (z, zf, _coste(x, g))
     if dedicados:
         ids = [ID, "c1", "c2", "c3", "c4"]
-        copias = [audio_marca.incrustar(x, i) for i in ids]
+        copias = [audio_marca.incrustar(x, i, **fuerza) for i in ids]
         for nombre_c, g in (
                 ("mediana de 3 copias", np.median(np.stack(copias[:3]), axis=0)),
                 ("mínimo por casilla de 3 copias", _por_tramas(copias[:3], lambda k, X: (
@@ -189,7 +190,7 @@ def procesar(trabajo):
     if colusion:
         for k in (2, 3):
             ids = [ID] + OTROS[:k - 1]
-            media = sum(audio_marca.incrustar(x, i) for i in ids) / k
+            media = sum(audio_marca.incrustar(x, i, **fuerza) for i in ids) / k
             filas[f"colusión de {k} copias"] = (
                 min(audio_marca.puntuacion(media, i, FR)[0] for i in ids),
                 audio_marca.puntuacion(media, "aaaaaaaaaaaaaaaa", FR)[0], _coste(x, media))
@@ -204,6 +205,7 @@ def main():
     p.add_argument("--segundos", type=float, default=30)
     p.add_argument("--solo")
     p.add_argument("--colusion", action="store_true", help="también colusión de 2 y 3 copias")
+    p.add_argument("--alfa", type=float, help="fuerza de la marca en dB (esquema actual)")
     p.add_argument("--dedicados", action="store_true",
                    help="los ataques que conocen el esquema, en lugar de los habituales")
     a = p.parse_args()
@@ -212,7 +214,7 @@ def main():
         nombres = [n for n in nombres if n in a.solo.split(",")]
     trabajos = []
     for nombre in nombres:
-        trabajos.append((nombre, a.esquema, a.segundos, a.colusion, a.dedicados))
+        trabajos.append((nombre, a.esquema, a.segundos, a.colusion, a.dedicados, a.alfa))
     with Pool(min(len(trabajos), os.cpu_count() or 1)) as pool:
         res = pool.map(procesar, trabajos)
     tabla = {}
