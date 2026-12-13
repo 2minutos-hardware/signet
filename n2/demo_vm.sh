@@ -135,6 +135,19 @@ PY
 # Sobre una copia del firmware, para no estropear la VM de la demo.
 vm mok_atacante.sh --vars OVMF_VARS_atacante.fd --clave-mok atacante
 
+titulo "10b. ATAQUE: la MOK del dueño ya estaba registrada al instalar Signet (otro TPM)"
+# El firmware del paso 10 (con la MOK del atacante) y un TPM nuevo: un equipo
+# donde el dueño registró su MOK antes de instalar Signet.
+CM="$VM/compartido_m"
+rm -rf "$CM" "$VM/estado/tpm_m"
+mkdir -p "$CM"
+cp -r "$C/aprobaciones" "$CM/"
+touch "$CM/aprovisionar"
+cp "$VM/tareas/aprovisionar_mok.sh" "$CM/tarea.sh"
+python3 "$VM/consola.py" --tpm tpm_m --compartido "$CM" --vars OVMF_VARS_atacante.fd 2>&1 |
+  sed 's/signet-vm: arranque listo/signet-vm: [M] arranque listo/' | filtrar
+rm -rf "$CM" "$VM/estado/tpm_m"
+
 titulo "11. Control: el sistema sin alterar (UKI v2) sigue reproduciendo"
 vm arranque_alterado.sh
 

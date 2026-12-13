@@ -320,6 +320,7 @@ Resultados de `n2/demo_vm.sh`, con firmware y TPM nuevos:
 | UKI sin firmar | shim no la arranca («Verification failed») |
 | Sin Secure Boot | `signet.ko` no carga |
 | MOK del propio dueño | El kernel acepta su `signet.ko` modificado, pero el PCR 14 cambia y S no sale (`0x99d`) |
+| MOK del dueño ya registrada al instalar Signet (paso 10b, otro TPM) | El módulo no aprovisiona: la lista MOK tiene una clave que no es de la fundación |
 | Control con la UKI v2 | Sigue sonando; el PCR 11 es idéntico al del paso de actualización |
 
 Hallazgos:
@@ -821,6 +822,26 @@ marca. Con una canción entera aguanta más (z crece más o menos con la raíz
 de la duración: 31,7 a 30 s y 56 a 90 s en una grabación), pero no lo
 resuelve. Haría falta un código resistente a la colusión (por ejemplo, de
 Tardos), que queda pendiente.
+
+## La MOK del dueño, antes de aprovisionar
+
+Una MOK inscrita después de aprovisionar ya no servía (el PCR 14 cambia y S
+no sale). Pero si el dueño ya tenía una MOK suya al instalar Signet (en Fedora
+es lo normal para firmar NVIDIA o VirtualBox), el PCR 14 quedaba fijado con
+ella, y con su clave root podía firmar un módulo que leyera S de la memoria
+del kernel.
+
+Ahora el módulo comprueba la lista MOK al aprovisionar. shim mide en el
+PCR 14 un evento «MokList» con el SHA-256 de lo mismo que copia en
+`MokListRT`: primero sus certificados de proveedor y luego las MOK del
+usuario (comprobado leyendo `mok.c` de shim). El módulo repite el PCR 14 con
+el registro del firmware, comprueba que coincide con el real, que el
+SHA-256 de `MokListRT` es lo medido, y que solo hay certificados de la
+fundación o de proveedores de shim conocidos (`signet_shim.h`, que saca
+`generar_shim.py` de la sección `.vendor_cert` de cada shim: ahora Canonical
+y Debian; con el shim de otra distribución no aprovisiona hasta añadirlo).
+Demo N2, paso 10b: con la MOK del atacante ya inscrita y un TPM nuevo, no
+aprovisiona; los dispositivos normales sí.
 
 ## Fuzzing
 

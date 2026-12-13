@@ -3,6 +3,7 @@
 #include "signet_registro.h"
 
 #define EV_NO_ACTION			0x00000003
+#define EV_IPL				0x0000000d
 #define EV_EFI_VARIABLE_DRIVER_CONFIG	0x80000001
 #define ALG_SHA256			0x000B
 #define MAX_ALGS			8
@@ -102,79 +103,112 @@ static int resumen_var(int i, const u8 *datos, size_t nd, u8 resumen[32])
 	return 0;
 }
 
-int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
-		    const struct sl_var_sb *nuevas, u8 valor[32],
-		    struct sl_var_sb *medidas)
-{
+/* Algoritmos del registro, de su primer evento («Spec ID Event03»). */
+struct registro {
+	const u8 *reg;
+	size_t n, p;
+	u32 nalgs;
 	u16 alg[MAX_ALGS], tam[MAX_ALGS];
-	u32 nalgs, i, tipo, cuenta, tam_ev, ind;
-	size_t p, tam_spec;
-	u8 b[64];
-	int rc;
+};
 
-	memset(valor, 0, 32);
-	if (medidas)
-		memset(medidas, 0, SL_VARS_SB * sizeof(*medidas));
+struct evento {
+	u32 pcr, tipo, tam;
+	const u8 *resumen;	/* SHA-256; NULL si el evento no lo trae */
+	const u8 *datos;
+};
 
-	/* Primer evento, en formato SHA-1: «Spec ID Event03» con los algoritmos. */
+static int abrir_registro(struct registro *r, const u8 *reg, size_t n)
+{
+	size_t tam_spec;
+	u32 i;
+
+	r->reg = reg;
+	r->n = n;
 	if (n < 32 + 4 + 16 + 8 + 4)
 		return -EBADMSG;
 	tam_spec = le32(reg + 28);
 	if (le32(reg + 4) != EV_NO_ACTION || 32 + tam_spec > n || tam_spec < 28 ||
 	    memcmp(reg + 32, "Spec ID Event03", 16))
 		return -EBADMSG;
-	nalgs = le32(reg + 32 + 24);
-	if (nalgs == 0 || nalgs > MAX_ALGS || 28 + 4 * (size_t)nalgs > tam_spec)
+	r->nalgs = le32(reg + 32 + 24);
+	if (r->nalgs == 0 || r->nalgs > MAX_ALGS || 28 + 4 * (size_t)r->nalgs > tam_spec)
 		return -EBADMSG;
-	for (i = 0; i < nalgs; i++) {
-		alg[i] = le16(reg + 32 + 28 + 4 * i);
-		tam[i] = le16(reg + 32 + 28 + 4 * i + 2);
+	for (i = 0; i < r->nalgs; i++) {
+		r->alg[i] = le16(reg + 32 + 28 + 4 * i);
+		r->tam[i] = le16(reg + 32 + 28 + 4 * i + 2);
 	}
-	p = 32 + tam_spec;
+	r->p = 32 + tam_spec;
+	return 0;
+}
 
-	/* Eventos TCG_PCR_EVENT2. */
-	while (p + 12 <= n) {
-		const u8 *resumen = NULL, *ev;
+/* El siguiente TCG_PCR_EVENT2: 1 si hay, 0 al final, -EBADMSG. */
+static int siguiente(struct registro *r, struct evento *e)
+{
+	const u8 *reg = r->reg;
+	size_t n = r->n, p = r->p;
+	u32 cuenta, i;
 
-		ind = le32(reg + p);
-		tipo = le32(reg + p + 4);
-		cuenta = le32(reg + p + 8);
-		if (ind == 0xffffffff || cuenta == 0)	/* relleno al final */
-			break;
-		if (cuenta > MAX_ALGS)
-			return -EBADMSG;
-		p += 12;
-		for (i = 0; i < cuenta; i++) {
-			u32 j;
-			u16 a;
+	if (p + 12 > n)
+		return 0;
+	e->pcr = le32(reg + p);
+	e->tipo = le32(reg + p + 4);
+	cuenta = le32(reg + p + 8);
+	if (e->pcr == 0xffffffff || cuenta == 0)	/* relleno al final */
+		return 0;
+	if (cuenta > MAX_ALGS)
+		return -EBADMSG;
+	p += 12;
+	e->resumen = NULL;
+	for (i = 0; i < cuenta; i++) {
+		u32 j;
+		u16 a;
 
-			if (p + 2 > n)
-				return -EBADMSG;
-			a = le16(reg + p);
-			for (j = 0; j < nalgs && alg[j] != a; j++)
-				;
-			if (j == nalgs || p + 2 + tam[j] > n)
-				return -EBADMSG;
-			if (a == ALG_SHA256 && tam[j] == 32)
-				resumen = reg + p + 2;
-			p += 2 + tam[j];
-		}
-		if (p + 4 > n)
+		if (p + 2 > n)
 			return -EBADMSG;
-		tam_ev = le32(reg + p);
-		ev = reg + p + 4;
-		if (tam_ev > n - p - 4)
+		a = le16(reg + p);
+		for (j = 0; j < r->nalgs && r->alg[j] != a; j++)
+			;
+		if (j == r->nalgs || p + 2 + r->tam[j] > n)
 			return -EBADMSG;
-		p += 4 + tam_ev;
-		if (ind != pcr || tipo == EV_NO_ACTION)
+		if (a == ALG_SHA256 && r->tam[j] == 32)
+			e->resumen = reg + p + 2;
+		p += 2 + r->tam[j];
+	}
+	if (p + 4 > n)
+		return -EBADMSG;
+	e->tam = le32(reg + p);
+	e->datos = reg + p + 4;
+	if (e->tam > n - p - 4)
+		return -EBADMSG;
+	r->p = p + 4 + e->tam;
+	return 1;
+}
+
+int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
+		    const struct sl_var_sb *nuevas, u8 valor[32],
+		    struct sl_var_sb *medidas)
+{
+	struct registro r;
+	struct evento e;
+	u8 b[64];
+	int rc;
+
+	memset(valor, 0, 32);
+	if (medidas)
+		memset(medidas, 0, SL_VARS_SB * sizeof(*medidas));
+	rc = abrir_registro(&r, reg, n);
+	if (rc)
+		return rc;
+	while ((rc = siguiente(&r, &e)) > 0) {
+		if (e.pcr != pcr || e.tipo == EV_NO_ACTION)
 			continue;
-		if (!resumen)
+		if (!e.resumen)
 			return -EBADMSG;
-		if (tipo == EV_EFI_VARIABLE_DRIVER_CONFIG) {
+		if (e.tipo == EV_EFI_VARIABLE_DRIVER_CONFIG) {
 			const u8 *datos;
 			size_t nd;
-			u8 r[32];
-			int v = es_var_sb(ev, tam_ev, &datos, &nd);
+			u8 h[32];
+			int v = es_var_sb(e.datos, e.tam, &datos, &nd);
 
 			if (v >= 0) {
 				if (medidas) {
@@ -183,10 +217,10 @@ int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
 				}
 				/* El resumen medido tiene que ser el de estos datos:
 				 * si no, no sabríamos rehacerlo con otros. */
-				rc = resumen_var(v, datos, nd, r);
+				rc = resumen_var(v, datos, nd, h);
 				if (rc)
 					return rc;
-				if (memcmp(r, resumen, 32))
+				if (memcmp(h, e.resumen, 32))
 					return -EBADMSG;
 				if (nuevas && nuevas[v].datos) {
 					rc = resumen_var(v, nuevas[v].datos, nuevas[v].n, b + 32);
@@ -199,8 +233,81 @@ int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
 			}
 		}
 		memcpy(b, valor, 32);
-		memcpy(b + 32, resumen, 32);
+		memcpy(b + 32, e.resumen, 32);
 		sl_sha256(b, 64, valor);
+	}
+	return rc;
+}
+
+int sl_registro_ipl(const u8 *reg, size_t n, unsigned int pcr, const char *desc,
+		    u8 resumen[32])
+{
+	struct registro r;
+	struct evento e;
+	size_t l = strlen(desc) + 1;
+	int rc, hay = 0;
+
+	rc = abrir_registro(&r, reg, n);
+	if (rc)
+		return rc;
+	while ((rc = siguiente(&r, &e)) > 0) {
+		if (e.pcr != pcr || e.tipo != EV_IPL || e.tam != l || memcmp(e.datos, desc, l))
+			continue;
+		if (hay++ || !e.resumen)
+			return -EBADMSG;	/* repetido: ¿cuál vale? */
+		memcpy(resumen, e.resumen, 32);
+	}
+	if (rc)
+		return rc;
+	return hay ? 0 : -ENOENT;
+}
+
+/* a5c059a1-94e4-4aa7-87b5-ab155c2bf072 y c1c41626-504c-4092-aca9-41f936934328 */
+static const u8 guid_x509[16] = {
+	0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a,
+	0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72,
+};
+static const u8 guid_sha256[16] = {
+	0x26, 0x16, 0xc4, 0xc1, 0x4c, 0x50, 0x92, 0x40,
+	0xac, 0xa9, 0x41, 0xf9, 0x36, 0x93, 0x43, 0x28,
+};
+
+int sl_mok_comprobar(const u8 *lista, size_t n, const u8 (*permitidos)[32], size_t np,
+		     u8 ajeno[32])
+{
+	size_t p = 0, q, i;
+
+	while (p < n) {
+		u32 tam_lista, tam_cab, tam_firma;
+		int x509;
+
+		if (n - p < 28)
+			return -EBADMSG;
+		tam_lista = le32(lista + p + 16);
+		tam_cab = le32(lista + p + 20);
+		tam_firma = le32(lista + p + 24);
+		if (tam_lista < 28 || tam_lista > n - p || tam_cab > tam_lista - 28 ||
+		    tam_firma <= 16 || (tam_lista - 28 - tam_cab) % tam_firma)
+			return -EBADMSG;
+		x509 = !memcmp(lista + p, guid_x509, 16);
+		/* Resúmenes de binarios EFI: no son claves y el kernel no los usa
+		 * para módulos. Cualquier otro tipo (claves RSA...), no. */
+		if (!x509 && (memcmp(lista + p, guid_sha256, 16) || tam_firma != 16 + 32)) {
+			memset(ajeno, 0, 32);
+			return -EPERM;
+		}
+		for (q = p + 28 + tam_cab; x509 && q < p + tam_lista; q += tam_firma) {
+			u8 h[32];
+
+			sl_sha256(lista + q + 16, tam_firma - 16, h);
+			for (i = 0; i < np && memcmp(h, permitidos[i], 32); i++)
+				;
+			if (i == np) {
+				memcpy(ajeno, h, 32);
+				return -EPERM;
+			}
+		}
+		p += tam_lista;
 	}
 	return 0;
 }

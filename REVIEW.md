@@ -131,6 +131,10 @@ Read: [SPEC §10.2](SPEC.md#102-boot-phases),
    values the firmware holds now. We deliberately do **not** re-seal for a new
    MOK list (PCR 14), because enrolling a MOK is what lets root sign its own
    kernel. SBAT changes are not handled yet. Is the reasoning right?
+   And a MOK already enrolled at provisioning: the module replays PCR 14,
+   checks that `MokListRT` hashes to shim's `MokList` measurement, and
+   refuses any certificate that is not the foundation's or a known shim
+   vendor's. Is relying on shim's mirror this way sound?
 3. Self-approval: a device may approve a UKI signed by the foundation key,
    computing its PCR 11 at `enter-initrd` from the image the way
    `systemd-stub` measures it. We compared it against real boots with the

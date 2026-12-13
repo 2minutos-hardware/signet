@@ -475,7 +475,21 @@ device's directory. They are encrypted by the TPM and useless without it.
 
 PCR 7 records the Secure Boot state and keys. PCR 14 records shim's MOK list.
 Both are fixed for the life of a provisioning (re-sealing after `dbx`
-updates is in section 10.6). The kernel, initramfs and command line are not
+updates is in section 10.6).
+
+Before provisioning, the module MUST check the MOK list, because whoever
+holds the private key of an enrolled MOK can sign a kernel module that reads
+S, and O would be sealed with that MOK in PCR 14. shim measures in PCR 14 an
+`EV_IPL` event described as `MokList` whose digest is the SHA-256 of exactly
+what it mirrors into `MokListRT` (and `MokListRT1`, ... when it does not fit):
+its built-in vendor certificates followed by the MOKs the user enrolled. The
+module replays PCR 14 from the firmware event log and checks it against the
+real PCR 14, checks that the SHA-256 of `MokListRT` is the measured digest,
+and refuses to provision if the list holds any X.509 certificate other than
+the foundation's or a known shim vendor certificate (by SHA-256; currently
+Canonical's and Debian's), or any entry other than X.509 certificates and
+SHA-256 binary hashes. With no shim (PCR 14 all zeros and no `MokList`
+event) there are no MOKs to check. The kernel, initramfs and command line are not
 pinned directly: the boot image is pinned through PCR 11 and approvals.
 
 ### 10.5 Approvals and revocation
@@ -596,8 +610,10 @@ Two other changes are deliberately not handled this way:
 - **PCR 14 (shim's MOK list).** Enrolling a MOK is exactly what lets root
   sign its own kernel or module, so the module MUST NOT re-seal S for a new
   MOK list: with a user-enrolled MOK the platform cannot be N2. Removing the
-  MOK restores PCR 14, and O opens again. (So, for example, signing DKMS
-  modules with a local MOK is not compatible with N2.)
+  MOK restores PCR 14, and O opens again. A MOK enrolled before provisioning
+  is refused at provisioning (10.4). (So, for example, signing DKMS modules
+  with a local MOK, as Fedora users do for NVIDIA or VirtualBox, is not
+  compatible with N2.)
 - **SBAT policy in PCR 7.** shim updates `SbatLevel` at boot from its own
   built-in revocations, so the new value is not in the firmware until after
   the reboot. Predicting it means reading the new shim's `.sbatlevel` section

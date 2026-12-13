@@ -58,6 +58,7 @@
 #include "signet_registro.h"
 #include "signet_uki.h"
 #include "signet_fundacion.h"
+#include "signet_shim.h"
 #include "signet_tienda.h"
 #include "signet_tpm.h"
 #include "signet_uapi.h"
@@ -243,6 +244,8 @@ static int blob_a_usuario(struct signet_blob *b, const struct sl_blob *s)
 }
 
 /* -- Arranque: aprovisionar, cargar, cerrar; convertir y revocar ------------ */
+static int comprobar_mok(struct signet_fd *f, struct sl_tpm *t, struct tpm_chip *chip);
+
 static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 {
 	struct signet_aprovisionar a;
@@ -273,6 +276,12 @@ static long op_aprovisionar(struct signet_fd *f, void __user *arg)
 	if (IS_ERR(t)) {
 		rc = PTR_ERR(t);
 		motivo(f, "no hay TPM");
+		goto fin;
+	}
+	rc = comprobar_mok(f, t, chip);
+	if (rc) {
+		tpm_cerrar(t, chip);
+		rc = rc == -ENOMEM ? rc : -EPERM;
 		goto fin;
 	}
 	signet_pcrs_fijos(&fijos);
@@ -374,11 +383,8 @@ libre:
 
 /* Una variable de Secure Boot tal como la tiene ahora el firmware (servicios de
  * tiempo de ejecución). Sin la variable: n = 0. */
-static int leer_variable(int i, u8 **datos, unsigned long *n)
+static int leer_efi(efi_char16_t *nombre, efi_guid_t guid, u8 **datos, unsigned long *n)
 {
-	static efi_char16_t *const nombres[SL_VARS_SB] = { L"PK", L"KEK", L"db", L"dbx" };
-	efi_guid_t guid = i == SL_VAR_PK || i == SL_VAR_KEK ? EFI_GLOBAL_VARIABLE_GUID :
-			  EFI_IMAGE_SECURITY_DATABASE_GUID;
 	efi_status_t st;
 	u32 atributos;
 	int rc;
@@ -390,7 +396,7 @@ static int leer_variable(int i, u8 **datos, unsigned long *n)
 	rc = efivar_lock();
 	if (rc)
 		return rc;
-	st = efivar_get_variable(nombres[i], &guid, &atributos, n, NULL);
+	st = efivar_get_variable(nombre, &guid, &atributos, n, NULL);
 	if (st == EFI_NOT_FOUND) {
 		*n = 0;
 		rc = 0;
@@ -399,9 +405,108 @@ static int leer_variable(int i, u8 **datos, unsigned long *n)
 	} else {
 		*datos = kvmalloc(*n, GFP_KERNEL);
 		rc = !*datos ? -ENOMEM :
-		     efivar_get_variable(nombres[i], &guid, &atributos, n, *datos) ? -EIO : 0;
+		     efivar_get_variable(nombre, &guid, &atributos, n, *datos) ? -EIO : 0;
 	}
 	efivar_unlock();
+	return rc;
+}
+
+static int leer_variable(int i, u8 **datos, unsigned long *n)
+{
+	static efi_char16_t *const nombres[SL_VARS_SB] = { L"PK", L"KEK", L"db", L"dbx" };
+
+	return leer_efi(nombres[i], i == SL_VAR_PK || i == SL_VAR_KEK ? EFI_GLOBAL_VARIABLE_GUID :
+			EFI_IMAGE_SECURITY_DATABASE_GUID, datos, n);
+}
+
+/*
+ * La lista MOK al aprovisionar (SPEC 10.4). Quien tiene la clave de una MOK
+ * puede firmar un módulo que lea la memoria del kernel; con una MOK del usuario
+ * inscrita después, el PCR 14 cambia y S no sale, pero si ya estaba al
+ * aprovisionar, quedaría sellada con ella. shim mide en el PCR 14 («MokList»)
+ * lo mismo que copia en MokListRT (MokListRT1, ... si no cabe): sus
+ * certificados de proveedor y después las MOK. Se comprueba que el registro da
+ * el PCR 14 real, que MokListRT es lo medido, y que solo hay certificados de la
+ * fundación o de proveedores de shim conocidos (signet_shim.h).
+ */
+static int comprobar_mok(struct signet_fd *f, struct sl_tpm *t, struct tpm_chip *chip)
+{
+	static const u8 cero[32];
+	const u8 *reg = chip->log.bios_event_log;
+	size_t nreg = reg ? (const u8 *)chip->log.bios_event_log_end - reg : 0;
+	u8 p14[32], repetido[32], medido[32], h[32], ajeno[32];
+	u8 (*permitidos)[32] = NULL;
+	u8 *lista = NULL, *trozo;
+	size_t nlista = 0, np = 0, i;
+	unsigned long n;
+	int rc, k;
+
+	rc = sl_leer_pcr(t, 14, p14);
+	if (rc) {
+		motivo(f, "no se ha podido leer el PCR 14 (%s)", explicar_tpm(rc));
+		return -EIO;
+	}
+	if (!nreg || sl_registro_pcr(reg, nreg, 14, NULL, repetido, NULL) ||
+	    memcmp(repetido, p14, 32)) {
+		motivo(f, nreg ? "el registro de eventos del firmware no da el PCR 14 real" :
+		       "el kernel no tiene el registro de eventos del firmware");
+		return -EBADMSG;
+	}
+	rc = sl_registro_ipl(reg, nreg, 14, "MokList", medido);
+	if (rc == -ENOENT && !memcmp(p14, cero, 32))
+		return 0;		/* sin shim: no hay MOK */
+	if (rc) {
+		motivo(f, "el registro no tiene una medida clara de la lista MOK de shim");
+		return -EBADMSG;
+	}
+	for (k = 0; k < 10; k++) {
+		efi_char16_t nombre[11] = { 'M', 'o', 'k', 'L', 'i', 's', 't', 'R', 'T' };
+
+		if (k)
+			nombre[9] = '0' + k;	/* MokListRT, MokListRT1, ... */
+		rc = leer_efi(nombre, EFI_SHIM_LOCK_GUID, &trozo, &n);
+		if (rc || !n) {
+			kvfree(trozo);
+			break;
+		}
+		lista = kvrealloc(lista, nlista + n, GFP_KERNEL);
+		if (!lista) {
+			kvfree(trozo);
+			return -ENOMEM;
+		}
+		memcpy(lista + nlista, trozo, n);
+		nlista += n;
+		kvfree(trozo);
+	}
+	if (rc) {
+		motivo(f, "no se ha podido leer MokListRT");
+		goto fin;
+	}
+	sl_sha256(lista ? lista : cero, nlista, h);
+	if (memcmp(h, medido, 32)) {
+		motivo(f, "MokListRT no es la lista MOK que midió shim");
+		rc = -EBADMSG;
+		goto fin;
+	}
+	permitidos = kmalloc_array(ARRAY_SIZE(signet_fundacion) + ARRAY_SIZE(signet_shim),
+				   32, GFP_KERNEL);
+	if (!permitidos) {
+		rc = -ENOMEM;
+		goto fin;
+	}
+	for (i = 0; i < ARRAY_SIZE(signet_fundacion); i++)
+		sl_sha256(signet_fundacion[i].p, signet_fundacion[i].n, permitidos[np++]);
+	for (i = 0; i < ARRAY_SIZE(signet_shim); i++)
+		memcpy(permitidos[np++], signet_shim[i], 32);
+	rc = sl_mok_comprobar(lista, nlista, (const u8 (*)[32])permitidos, np, ajeno);
+	if (rc == -EPERM)
+		motivo(f, "no se aprovisiona: la lista MOK tiene una clave que no es de la fundación "
+		       "(SHA-256 %*phN): podría firmar un módulo que lea S", 6, ajeno);
+	else if (rc)
+		motivo(f, "la lista MOK no se entiende");
+fin:
+	kfree(permitidos);
+	kvfree(lista);
 	return rc;
 }
 

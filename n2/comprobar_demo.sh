@@ -31,6 +31,8 @@ no_hay() {   # descripción  texto
 echo "Comprobación de la demo N2:"
 hay 1 "el módulo recibe los intermedios de la EK desde disco" "intermedios de la EK desde disco"
 hay 1 "aprovisiona el dispositivo" "✓ dispositivo aprovisionado"
+hay 1 "no aprovisiona con una MOK del dueño ya registrada" "la lista MOK tiene una clave que no es de la fundación"
+hay 1 "sin dispositivo tras ese intento" "✓ sin dispositivo: el módulo no ha aprovisionado con esa MOK"
 hay 6 "reproduce (pasos 4, 11, 12, 15, 17, B en el 19 y Luis en el 23)" "tramas enviadas cifradas al kernel"
 hay 2 "la marca sale en los altavoces y tras la grabación" "MARCA ENCONTRADA"
 hay 3 "lo que suena es la canción: FLAC bien decodificado en el kernel (pasos 5, 19 y 23)" "(es la canción, con la marca)"

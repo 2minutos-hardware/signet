@@ -41,6 +41,24 @@ int sl_registro_pcr(const u8 *reg, size_t n, unsigned int pcr,
 		    struct sl_var_sb *medidas);
 
 /*
+ * El evento EV_IPL del PCR `pcr` cuya descripción es `desc` (con su NUL), como
+ * los que mide shim en el PCR 14 («MokList»): su resumen SHA-256. 0 si hay
+ * exactamente uno; -ENOENT si no hay; -EBADMSG si está repetido o el registro
+ * no se entiende.
+ */
+int sl_registro_ipl(const u8 *reg, size_t n, unsigned int pcr, const char *desc,
+		    u8 resumen[32]);
+
+/*
+ * Comprueba una lista MOK (listas de firmas EFI, como MokListRT): solo puede
+ * tener certificados X.509 cuyo SHA-256 esté en `permitidos`, y resúmenes
+ * SHA-256 de binarios. 0; -EPERM con el SHA-256 del primer certificado ajeno
+ * en `ajeno` (ceros si es otro tipo de entrada); -EBADMSG si no se entiende.
+ */
+int sl_mok_comprobar(const u8 *lista, size_t n, const u8 (*permitidos)[32], size_t np,
+		     u8 ajeno[32]);
+
+/*
  * Política de O para unos valores dados de los PCR fijos (7 y 14), calculada
  * sin el TPM: PolicyAuthorize(K, policyRef vacía) y PolicyPCR(7, 14).
  */

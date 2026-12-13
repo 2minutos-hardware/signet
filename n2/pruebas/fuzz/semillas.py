@@ -107,9 +107,17 @@ def registros(d):
              .not_valid_after(ahora + datetime.timedelta(days=1)).sign(k, hashes.SHA256()))
         der = c.public_bytes(serialization.Encoding.DER)
         guardar(d, "cadena", b"\4" + der + der)
+        # Lista MOK: un certificado X.509 y un resumen SHA-256 (con dueño shim).
+        x509_guid = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")
+        sha_guid = bytes.fromhex("2616c4c14c509240aca941f936934328")
+        dueno = bytes.fromhex("50ab5d6046e00043abb63dd810dd8b23")
+        esl = (x509_guid + struct.pack("<III", 28 + 16 + len(der), 0, 16 + len(der)) + dueno + der +
+               sha_guid + struct.pack("<III", 28 + 48, 0, 48) + dueno + bytes(32))
+        guardar(d, "mok", b"\6" + esl)
     except ImportError:
         pass
-    guardar(d, "registro", b"\5" + registro())
+    guardar(d, "registro_ipl", b"\5" + registro())
+    guardar(d, "registro", b"\7" + registro())
 
 
 def main():
