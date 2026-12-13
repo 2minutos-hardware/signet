@@ -734,6 +734,31 @@ canal con `MediaTransport1.Acquire`. Cualquier cosa que haga de auricular
 recibe SBC, una copia digital con pérdidas y con la marca: por eso lo decide
 la discográfica.
 
+## Marca de agua v3: con clave secreta
+
+Una revisión (de otra sesión de Claude) señaló el fallo más grave del diseño:
+los chips de la marca salían del ID del dispositivo, que es público.
+Cualquiera podía calcular la marca de otro dispositivo y estamparla en
+cualquier audio: la marca servía para detectar, pero no para atribuir, y
+hasta para incriminar a un inocente.
+
+Ahora cada dispositivo tiene una **clave de marca** secreta, W (SPEC 6.4):
+
+- La tienda la saca de su secreto de marca y del ID:
+  `W = HMAC-SHA256(secreto, "signet-marca" || ID)`. Así puede calcular la de
+  cualquier dispositivo al buscar una filtración, sin guardar nada más.
+- Se la da al dispositivo cifrada para su clave D (RSA-OAEP, etiqueta
+  `signet-marca`), con cada compra (`licencia.marca`) o con un alta
+  (`signet alta-marca`) para los dispositivos que reciben compras de una llave
+  y no de la tienda. Solo la abre el TPM con S, dentro del kernel, o la TA.
+- Los chips salen de W: `H("signet-marca3" || W || k)`.
+- `ABRIR` (en el módulo y en la TA) exige W y se niega a reproducir sin ella:
+  no se puede quitar la marca ni cambiarla por otra (demo N2, paso 4).
+
+Lo que queda: en N3, W la ve el dueño del dispositivo (N3 no tiene entorno
+seguro); y la tienda puede calcular cualquier marca, así que una marca señala
+un dispositivo, pero por sí sola no prueba que su dueño filtrara la grabación.
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |

@@ -67,6 +67,9 @@ struct signet_revocar {
 
 struct signet_abrir {
 	struct signet_blob d_pub, d_priv, licencia, reglas;
+	/* La clave de marca del dispositivo, cifrada para su D (SPEC 6.4): sin
+	 * ella no se reproduce. */
+	struct signet_blob marca;
 	__u32 tarjeta;		/* /dev/snd/pcmC<tarjeta>D<dispositivo>p */
 	__u32 dispositivo;
 	/*

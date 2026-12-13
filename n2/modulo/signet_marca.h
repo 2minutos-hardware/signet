@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Marca de agua del dispositivo (versión 2), incrustada dentro del kernel (N2)
+ * Marca de agua del dispositivo (versión 3), incrustada dentro del kernel (N2)
  * o del TEE (N1). La misma que signet/marca.py, con enteros.
  *
  * Patchwork en casillas tiempo-frecuencia: STFT de N = 2048 muestras con salto
  * H = 1024 y ventana sen(pi n / N); en cada trama, 32 casillas de 8 bins (bins
  * 24 a 279) suben o bajan 1 dB según los chips
- *     SHA-256("signet-marca2" || id (16 caracteres hex) || k en big-endian u32)
+ *     SHA-256("signet-marca3" || W (32 bytes) || k en big-endian u32)
+ * donde W es la clave de marca secreta del dispositivo, que da la tienda
+ * cifrada para su clave D (SPEC 6.4): nadie más puede estampar su marca.
  * (bit t, empezando por el más significativo del primer byte; 1 = sube). La
  * trama k cubre las muestras [k H - N, k H) de la canción. Todos los canales
  * llevan los mismos chips; se procesan de dos en dos (uno como parte real y
@@ -25,7 +27,7 @@
 #define SL_MARCA_RETARDO	SL_MARCA_N	/* muestras por canal */
 
 struct sl_marca {
-	char id[16];
+	u8 clave[32];		/* W */
 	unsigned int canales;
 	u64 cuenta;		/* muestras por canal recibidas */
 	s16 *entrada;		/* canales x N: las últimas N muestras (circular) */
@@ -35,7 +37,7 @@ struct sl_marca {
 
 /* Bytes de memoria de trabajo para `canales` canales (los da quien llama). */
 size_t sl_marca_memoria(unsigned int canales);
-void sl_marca_iniciar(struct sl_marca *m, const char id[16], unsigned int canales,
+void sl_marca_iniciar(struct sl_marca *m, const u8 clave[32], unsigned int canales,
 		      void *memoria);
 /* pcm: `muestras` por canal, intercaladas; se marca en el sitio, con el retardo. */
 void sl_marca_aplicar(struct sl_marca *m, s16 *pcm, size_t muestras);

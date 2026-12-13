@@ -40,12 +40,27 @@ d = "/salida/dispositivo"
 m = n2.Modulo()
 m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
         formato.unb64(cab["licencia"]["clave_envuelta"]),
-        formato.reglas_binarias(cab, len(tramas)))
+        formato.reglas_binarias(cab, len(tramas)), marca=formato.unb64(cab["licencia"]["marca"]))
 t = bytearray(tramas[0]); t[100] ^= 1
 try:
     m.escribir_trama(bytes(t)); print("  ‼ trama modificada aceptada")
 except n2.ErrorModulo as e:
     print("  ✓ rechazada:", e)
+PY
+
+titulo "ATAQUE: reproducir sin la clave de marca (para que suene sin marca)"
+python3 - <<'PY'
+from signet import formato, n2
+cab, tramas, _, _ = formato.leer("/salida/cancion.signet")
+d = "/salida/dispositivo"
+m = n2.Modulo()
+try:
+    m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
+            formato.unb64(cab["licencia"]["clave_envuelta"]),
+            formato.reglas_binarias(cab, len(tramas)))
+    print("  ‼ abierta sin clave de marca")
+except n2.ErrorModulo as e:
+    print("  ✓ rechazado:", e)
 PY
 
 titulo "ATAQUE: cambiar la cabecera FLAC, que va en claro, de una trama"
@@ -56,7 +71,7 @@ d = "/salida/dispositivo"
 m = n2.Modulo()
 m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
         formato.unb64(cab["licencia"]["clave_envuelta"]),
-        formato.reglas_binarias(cab, len(tramas)))
+        formato.reglas_binarias(cab, len(tramas)), marca=formato.unb64(cab["licencia"]["marca"]))
 t = bytearray(tramas[0]); t[13 + 3] ^= 0x10      # canales: L/R -> otro modo estéreo
 try:
     m.escribir_trama(bytes(t)); print("  ‼ cabecera FLAC modificada aceptada")
@@ -113,7 +128,8 @@ m = n2.Modulo()
 try:
     m.abrir(open(d + "/d.pub", "rb").read(), open(d + "/d.priv", "rb").read(),
             formato.unb64(cab["licencia"]["clave_envuelta"]),
-            formato.reglas_binarias(cab, len(tramas)), bt_fd=s.fileno())
+            formato.reglas_binarias(cab, len(tramas)), bt_fd=s.fileno(),
+            marca=formato.unb64(cab["licencia"]["marca"]))
     print("  ‼ aceptado")
 except n2.ErrorModulo as e:
     print("  ✓ rechazado:", e)

@@ -60,7 +60,7 @@ $S inspeccionar "$D/cancion_ana.signet"
 titulo "4. Ana la reproduce en su dispositivo"
 $S reproducir "$D/cancion_ana.signet" --dispositivo "$D/dispositivo_A" \
   --confianza "$D/discografica/firma.pub" -o "$D/suena_en_A.wav"
-$S detectar "$D/suena_en_A.wav" --dispositivos "$D/dispositivo_A" --original "$D/original.wav" | tail -1
+$S detectar --discografica "$D/discografica" "$D/suena_en_A.wav" --dispositivos "$D/dispositivo_A" --original "$D/original.wav" | tail -1
 
 titulo "5. ATAQUE: Bruno copia el archivo de Ana a su dispositivo"
 debe_fallar $S reproducir "$D/cancion_ana.signet" --dispositivo "$D/dispositivo_B" \
@@ -107,9 +107,9 @@ debe_fallar $S reproducir "$D/estreno_ana.signet" --dispositivo "$D/dispositivo_
 
 titulo "10. Fuga: alguien graba la salida analógica de Ana y la sube"
 $S grabar "$D/suena_en_A.wav" "$D/grabacion_filtrada.wav"
-$S detectar "$D/grabacion_filtrada.wav" --dispositivos "$D/dispositivo_A" "$D/dispositivo_B"
+$S detectar --discografica "$D/discografica" "$D/grabacion_filtrada.wav" --dispositivos "$D/dispositivo_A" "$D/dispositivo_B"
 echo
 echo "Control: la canción original, sin pasar por ningún reproductor:"
-$S detectar "$D/original.wav" --dispositivos "$D/dispositivo_A" "$D/dispositivo_B"
+$S detectar --discografica "$D/discografica" "$D/original.wav" --dispositivos "$D/dispositivo_A" "$D/dispositivo_B"
 
 titulo "Fin: todo lo esperado ha funcionado y todos los ataques han fallado"

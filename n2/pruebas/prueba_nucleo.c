@@ -35,7 +35,7 @@
  * SIGNET_INTERMEDIOS=ARCHIVO: intermedios de la cadena de la EK que no están
  * en el TPM (DER seguidos), como el de AMD y el de Microsoft para Pluton.
  *   prueba_nucleo - id DIR
- *   prueba_nucleo - marca ID CANALES < pcm > pcm_marcado
+ *   prueba_nucleo - marca CLAVE CANALES < pcm > pcm_marcado   (CLAVE: W en hex)
  */
 #include <dirent.h>
 #include <fcntl.h>
@@ -772,13 +772,18 @@ int main(int argc, char **argv)
 		unsigned int canales = (unsigned int)atoi(argv[4]);
 		void *mem;
 		size_t n;
+		u8 w[32];
+		int i;
 
-		if (strlen(argv[3]) != 16 || canales < 1 || canales > 8)
+		if (strlen(argv[3]) != 64 || canales < 1 || canales > 8)
 			return 1;
+		for (i = 0; i < 32; i++)
+			if (sscanf(argv[3] + 2 * i, "%2hhx", &w[i]) != 1)
+				return 1;
 		mem = malloc(sl_marca_memoria(canales));
 		if (!mem)
 			return 1;
-		sl_marca_iniciar(&m, argv[3], canales, mem);
+		sl_marca_iniciar(&m, w, canales, mem);
 		while ((n = fread(buf, 2 * canales, 4096, stdin)) > 0) {
 			sl_marca_aplicar(&m, buf, n);
 			fwrite(buf, 2 * canales, n, stdout);

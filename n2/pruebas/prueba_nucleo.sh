@@ -158,17 +158,17 @@ d = sys.argv[1]
 pista, fr = audio.leer_wav(f"{d}/original.wav")
 open(f"{d}/original.pcm", "wb").write(audio.a_pcm(pista))
 PY
-ID="$($N - id "$D/disp")"
-$N - marca "$ID" 2 < "$D/original.pcm" > "$D/marcado.pcm"
-python3 - "$D" "$ID" <<'PY'
-import sys
+W="$(python3 -c 'import os; print(os.urandom(32).hex())')"   # la clave de marca (de la tienda)
+$N - marca "$W" 2 < "$D/original.pcm" > "$D/marcado.pcm"
+python3 - "$D" "$W" <<'PY'
+import os, sys
 from signet import audio, marca
-d, idd = sys.argv[1], sys.argv[2]
+d, w = sys.argv[1], bytes.fromhex(sys.argv[2])
 pista = audio.de_pcm(open(f"{d}/marcado.pcm", "rb").read(), 2)
 grab = marca.simular_grabacion(pista, 44100)
-z, _ = marca.puntuacion(grab, idd)
-z_otro, _ = marca.puntuacion(grab, "0123456789abcdef")
-print(f"  grabación analógica simulada: z = {z:.1f} con el ID correcto, {z_otro:.1f} con otro")
+z, _ = marca.puntuacion(grab, w)
+z_otro, _ = marca.puntuacion(grab, os.urandom(32))
+print(f"  grabación analógica simulada: z = {z:.1f} con la clave correcta, {z_otro:.1f} con otra")
 assert z > marca.UMBRAL > z_otro
 PY
 echo "  ✓ marca encontrada"

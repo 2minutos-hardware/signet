@@ -129,6 +129,7 @@ signature covers.
 | `reglas.bluetooth` | whether the release may play over Bluetooth outputs |
 | `licencia.dispositivo` | the device ID (6.2) the licence is for |
 | `licencia.clave_envuelta` | the wrapped content key (6.3), base64 |
+| `licencia.marca` | the buying device's watermark key, wrapped for it (6.4), base64 |
 | `reglas.revocaciones` | optional: the version of the store's revocation list the purchase requires (13.6) |
 | `revocaciones` | optional: that list (SGD1), base64 |
 
@@ -194,6 +195,31 @@ licence      RSA-OAEP(device public key, content_key,
 The song's audio is encrypted once. Selling it to another device only adds
 another licence; the frames do not change.
 
+### 6.4 Watermark key
+
+Each device has a secret **watermark key** `W` (32 bytes), from which its
+watermark chips are derived (section 8). If the chips came from the public
+device ID, anyone could stamp any device's mark on any audio: the mark could
+detect, but not attribute, and it could be used to frame someone. So:
+
+```
+W          = HMAC-SHA256(store watermark secret, "signet-marca" || ID)
+delivery   = RSA-OAEP(device public key, W, hash = SHA-256,
+                      MGF1 with SHA-256, label = "signet-marca" || 0x00)
+```
+
+Only the store (which holds the secret, and can recompute any device's `W`
+to detect a leak) and the device's secure environment (which unwraps the
+delivery with D) know `W`. The store includes the delivery for the buying
+device in every licence (`licencia.marca`), and gives it on request for any
+device public key, since it is useless to anyone else; devices that receive
+purchases from a personal key rather than from the store get it this way,
+once. At N2 and N1, players MUST refuse to play without a delivery that
+their device key unwraps to 32 bytes, so the mark cannot be suppressed or
+replaced. At N3, `W` is visible to the device's owner. The store itself can
+compute any device's mark, so a mark points at a device but does not prove,
+on its own, that its owner leaked the recording.
+
 ## 7. Audio frames
 
 All frames use AES-256-GCM with `content_key` and a 12-byte random nonce,
@@ -251,8 +277,8 @@ the frame number, it can be found in any excerpt of the song.
 
 **Chips (normative).** Frame `k` (counted from 0 at the start of the song)
 has 32 chips: bit `t` (0 to 31, most significant bit of the first byte
-first) of `H("signet-marca2" || ID || u32(k))`, where `ID` is the 16 ASCII
-characters of 6.2. A 1 means up, a 0 down.
+first) of `H("signet-marca3" || W || u32(k))`, where `W` is the device's
+32-byte watermark key (6.4). A 1 means up, a 0 down.
 
 **Embedding (normative).** The audio is analysed with a short-time Fourier
 transform of `N = 2048` samples, hop `H = 1024` and window
@@ -270,9 +296,10 @@ about 27 dB below the music, as a small change of level in narrow bands
 rather than as added noise; whether it is audible has not yet been checked
 by listening tests (section 14).
 
-**Detection (informative).** Take the log-energy of each tile in the
-recording, remove what changes slowly or is common to all tiles (the music),
-and correlate it with each candidate's chips, searching the offset over the
+**Detection (informative).** The store computes the candidate devices'
+watermark keys (6.4), takes the log-energy of each tile in the
+recording, removes what changes slowly or is common to all tiles (the music),
+and correlates it with each candidate's chips, searching the offset over the
 whole song and the time scale over ±4 % (speed changes, which also scale
 frequencies, and tempo changes, which do not). `z` is the normalised maximum
 of the correlation. Calibrated on real music, a device that did not play the
@@ -881,10 +908,9 @@ The same release in FLAC (flag bit 2 set):
 oaep_label = "66824ac4a19fcaf9df290e9a42a0f3d9" || 0x00
 ```
 
-Watermark chips for `ID = "0123456789abcdef"`: frame 0 is
-`H("signet-marca2" || "0123456789abcdef" || 00000000)`, which starts
-`82104f46…`. So tiles 0 to 7 go `+1 −1 −1 −1 −1 −1 +1 −1` (in dB: up, down,
-down…).
+Watermark chips for `W = 00 01 02 … 1f`: frame 0 is
+`H("signet-marca3" || W || 00000000)`, which starts `70057241…`. So tiles 0
+to 7 go `−1 +1 +1 +1 −1 −1 −1 −1` (in dB: down, up, up…).
 
 Phase events: `H("enter-initrd")` =
 `51e6b92f405d1f98d96e3de343d61d420ad6923b25de21d766f9298192f14fed`.

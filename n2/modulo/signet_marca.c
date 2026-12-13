@@ -15,13 +15,13 @@ size_t sl_marca_memoria(unsigned int canales)
 	return (size_t)canales * N * (sizeof(s16) + sizeof(s32)) + 2 * N * sizeof(s32);
 }
 
-void sl_marca_iniciar(struct sl_marca *m, const char id[16], unsigned int canales,
+void sl_marca_iniciar(struct sl_marca *m, const u8 clave[32], unsigned int canales,
 		      void *memoria)
 {
 	s32 *p = memoria;	/* alineada para s32 (la da kvmalloc, TEE_Malloc o malloc) */
 
 	memset(m, 0, sizeof(*m));
-	memcpy(m->id, id, 16);
+	memcpy(m->clave, clave, 32);
 	m->canales = canales;
 	memset(memoria, 0, sl_marca_memoria(canales));
 	m->suma = p;
@@ -103,15 +103,16 @@ static void fft(s32 *re, s32 *im, int inversa)
 
 static void chips(const struct sl_marca *m, u32 k, u8 bits[32])
 {
-	u8 entrada[13 + 16 + 4];
+	u8 entrada[13 + 32 + 4];
 
-	memcpy(entrada, "signet-marca2", 13);
-	memcpy(entrada + 13, m->id, 16);
-	entrada[29] = k >> 24;
-	entrada[30] = (k >> 16) & 0xff;
-	entrada[31] = (k >> 8) & 0xff;
-	entrada[32] = k & 0xff;
+	memcpy(entrada, "signet-marca3", 13);
+	memcpy(entrada + 13, m->clave, 32);
+	entrada[45] = k >> 24;
+	entrada[46] = (k >> 16) & 0xff;
+	entrada[47] = (k >> 8) & 0xff;
+	entrada[48] = k & 0xff;
 	sl_sha256(entrada, sizeof(entrada), bits);
+	memset(entrada, 0, sizeof(entrada));
 }
 
 /* La trama k = cuenta / H: las últimas N muestras de entrada. */

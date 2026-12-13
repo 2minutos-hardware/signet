@@ -8,7 +8,7 @@
  *   signet-n1 aprovisionar DIR      crea la clave del dispositivo en el TEE y
  *                                  guarda su módulo público en DIR/modulo.bin
  *   signet-n1 publica DIR           igual, sin crear (ya aprovisionado)
- *   signet-n1 reproducir DIR        DIR/licencia.bin, reglas.bin, tramas.bin
+ *   signet-n1 reproducir DIR        DIR/licencia.bin, reglas.bin, marca.bin, tramas.bin
  *   signet-n1 trama-modificada DIR  ataque: cambia un byte de la 1.ª trama
  *   signet-n1 reglas-falsas DIR     ataque: rebaja el nivel mínimo a N3
  */
@@ -102,6 +102,23 @@ static TEEC_Result orden(uint32_t cmd, void *a, size_t na, void *b, size_t nb,
 	return r;
 }
 
+/* ABRIR: licencia, reglas y la clave de marca cifrada (tres entradas). */
+static TEEC_Result abrir(void *lic, size_t nl, void *reglas, size_t nr, void *w, size_t nw)
+{
+	TEEC_Operation op = { 0 };
+	uint32_t origen;
+
+	op.paramTypes = TEEC_PARAM_TYPES(TEEC_MEMREF_TEMP_INPUT, TEEC_MEMREF_TEMP_INPUT,
+					 TEEC_MEMREF_TEMP_INPUT, TEEC_NONE);
+	op.params[0].tmpref.buffer = lic;
+	op.params[0].tmpref.size = nl;
+	op.params[1].tmpref.buffer = reglas;
+	op.params[1].tmpref.size = nr;
+	op.params[2].tmpref.buffer = w;
+	op.params[2].tmpref.size = nw;
+	return TEEC_InvokeCommand(&ses, SIGNET_CMD_ABRIR, &op, &origen);
+}
+
 static void modulo(const char *dir, uint32_t cmd)
 {
 	uint8_t m[512];
@@ -128,11 +145,13 @@ static void reproducir(const char *dir, int ataque)
 	uint8_t *lic = leer(dir, "licencia.bin", &nl);
 	uint8_t *reglas = leer(dir, "reglas.bin", &nr);
 	uint8_t *t = leer(dir, "tramas.bin", &nt);
+	size_t nw;
+	uint8_t *w = leer(dir, "marca.bin", &nw);
 	TEEC_Result r;
 
 	if (ataque == 2)
 		reglas[5] = 0;			/* nivel mínimo N1 -> N3 */
-	r = orden(SIGNET_CMD_ABRIR, lic, nl, reglas, nr, 0, NULL);
+	r = abrir(lic, nl, reglas, nr, w, nw);
 	if (r)
 		morir("abrir la canción", r, 0);
 	printf("  ✓ la TA ha abierto la canción: el audio sale por el DAC seguro\n");

@@ -1,14 +1,21 @@
-"""Marca de agua del dispositivo, incrustada al reproducir (versión 2).
+"""Marca de agua del dispositivo, incrustada al reproducir (versión 3).
 
 Patchwork en casillas tiempo-frecuencia. El audio se analiza en tramas de la
 STFT de N = 2048 muestras con salto H = 1024 y ventana raíz de Hann
 (sen(pi n / N)). En cada trama, 32 casillas de 8 bins (de los bins 24 a 279:
 entre ~0,5 y ~6 kHz a 44,1 kHz) suben o bajan ALFA dB según un chip derivado
-del ID del dispositivo y del número de trama. Todos los canales llevan los
-mismos chips.
+de la clave de marca del dispositivo, W, y del número de trama. Todos los
+canales llevan los mismos chips.
 
-    chips de la trama k = SHA-256("signet-marca2" || id || k en big-endian u32)
+    chips de la trama k = SHA-256("signet-marca3" || W || k en big-endian u32)
     casilla t (0..31): bit t, del más significativo del primer byte; 1 = +ALFA
+
+W son 32 bytes secretos: los saca la tienda de su secreto de marca y del ID
+del dispositivo (signet/tienda.py) y se los da al dispositivo cifrados con su
+clave D, así que solo los conocen la tienda y el entorno seguro del
+dispositivo. Si los chips salieran del ID, que es público, cualquiera podría
+estampar la marca de otro dispositivo en cualquier audio: serviría para
+detectar, pero no para atribuir.
 
 La trama k cubre las muestras [k H - N, k H) de la canción (con ceros antes
 del principio). Como la marca está en la energía de bandas anchas y no en las
@@ -38,9 +45,19 @@ UMBRAL = 10.0
 VENTANA = np.sin(np.pi * np.arange(N) / N)     # raíz de Hann periódica
 
 
-def chips(id_disp: str, tramas: int, desde: int = 0) -> np.ndarray:
+def clave(w) -> bytes:
+    """La clave de marca W (32 bytes). Un texto solo vale en pruebas y bancos:
+    se convierte en una clave con SHA-256 (la de verdad la da la tienda)."""
+    if isinstance(w, str):
+        return hashlib.sha256(b"signet-marca-prueba" + w.encode()).digest()
+    if len(w) != 32:
+        raise ValueError("la clave de marca son 32 bytes")
+    return bytes(w)
+
+
+def chips(w, tramas: int, desde: int = 0) -> np.ndarray:
     """(tramas x 32) de +1/-1: los de las tramas desde .. desde+tramas-1."""
-    pre = b"signet-marca2" + id_disp.encode()
+    pre = b"signet-marca3" + clave(w)
     d = b"".join(hashlib.sha256(pre + k.to_bytes(4, "big")).digest()
                  for k in range(desde, desde + tramas))
     bits = np.unpackbits(np.frombuffer(d, np.uint8)).reshape(tramas, 256)[:, :CASILLAS]
@@ -55,11 +72,11 @@ def _ganancias(c: np.ndarray, alfa: float) -> np.ndarray:
     return g
 
 
-def incrustar(audio: np.ndarray, id_disp: str, alfa: float = ALFA) -> np.ndarray:
+def incrustar(audio: np.ndarray, w, alfa: float = ALFA) -> np.ndarray:
     """audio: float en [-1, 1], forma (muestras, canales)."""
     n, canales = audio.shape
     tramas = (n + N) // H + 1
-    g = _ganancias(chips(id_disp, tramas), alfa)
+    g = _ganancias(chips(w, tramas), alfa)
     pad = np.concatenate([np.zeros((N, canales)), audio,
                           np.zeros((tramas * H + N - n, canales))])
     d = np.zeros_like(pad)
@@ -103,9 +120,9 @@ def _blanquear(L: np.ndarray) -> np.ndarray:
     return np.clip(D, -3, 3)
 
 
-def puntuacion(grabacion: np.ndarray, id_disp: str, desfase_max: int = 0,
+def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
                muestras_cancion: int | None = None, escala_max: float = 0.04):
-    """(z, desfase): z > UMBRAL indica que la marca de `id_disp` está presente.
+    """(z, desfase): z > UMBRAL indica que la marca de la clave `w` está presente.
 
     El desfase (en muestras, con una resolución de unos H) es dónde empieza
     la canción en la grabación (negativo si la grabación empieza a mitad de la
@@ -118,7 +135,7 @@ def puntuacion(grabacion: np.ndarray, id_disp: str, desfase_max: int = 0,
     if muestras_cancion is None:
         muestras_cancion = len(grabacion) + 60 * 44100
     K = muestras_cancion // H + 2
-    C = chips(id_disp, K)
+    C = chips(w, K)
     Cb = C - 0.5 * (np.roll(C, 1, 0) + np.roll(C, -1, 0))
     n = 1 << int(np.ceil(np.log2(len(P) / sub * (1 + escala_max) + K + 2)))
     FC = np.fft.rfft(Cb, n, axis=0)

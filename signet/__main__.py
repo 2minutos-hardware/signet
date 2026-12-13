@@ -151,6 +151,8 @@ def _vender(dir_master, dir_disco, pem, salida):
         "dispositivo": formato.id_dispositivo(pem),
         "esquema": "RSA-OAEP-SHA256 con etiqueta = reglas (TPM 2.0)",
         "clave_envuelta": formato.b64(formato.envolver_clave(clave, pem, et)),
+        # La clave de marca del comprador, cifrada para su D (SPEC 6.4).
+        "marca": formato.b64(tienda.entrega_marca(dir_disco, pem)),
     }
     # El audio cifrado NO se toca: solo se añade la licencia para este dispositivo.
     formato.escribir(salida, cabecera, tramas, _clave_firma(dir_disco))
@@ -178,6 +180,27 @@ def _frase(a):
         with open(a.frase_archivo) as f:
             return f.read().strip()
     return a.frase
+
+
+def cmd_alta_marca(a):
+    with open(a.publica, "rb") as f:
+        pem = f.read()
+    with open(a.salida, "wb") as f:
+        f.write(tienda.entrega_marca(a.discografica, pem))
+    print(f"Clave de marca del dispositivo {formato.id_dispositivo(pem)}, cifrada para él: {a.salida}")
+
+
+def _blob_marca(dir_disp, cab):
+    """La clave de marca cifrada para este dispositivo: la de su alta
+    (DIR/marca.bin) o, si no la hay, la que viene con la compra (que es para
+    el dispositivo que compró). La abre el TPM o el TEE; si no es suya, no
+    puede."""
+    ruta = os.path.join(dir_disp, "marca.bin")
+    if os.path.exists(ruta):
+        with open(ruta, "rb") as f:
+            return f.read()
+    m = cab.get("licencia", {}).get("marca")
+    return formato.unb64(m) if m else None
 
 
 def cmd_dueno(a):
@@ -297,7 +320,15 @@ def cmd_reproducir(a):
     except Exception:
         _fallo("una trama de audio no supera la verificación de integridad")
     pista = x.astype(np.float64) / 32768.0
-    pista = marca.incrustar(pista, disp["id"])
+    blob = _blob_marca(a.dispositivo, cab)
+    if not blob:
+        _fallo("este dispositivo no tiene clave de marca: hay que darlo de alta en la tienda "
+               "(alta-marca)")
+    try:
+        w = TPM(disp["tcti"]).desenvolver(a.dispositivo, disp["pcrs"], blob, tienda.ETIQUETA_MARCA)
+    except ErrorTPM as e:
+        _fallo(f"la clave de marca no es de este dispositivo ({e})")
+    pista = marca.incrustar(pista, w)
     print(f"  ✓ audio descifrado y marcado con el ID {disp['id']} "
           f"({len(pista) / cab['audio']['frecuencia']:.1f} s)")
 
@@ -359,7 +390,8 @@ def cmd_detectar(a):
     mejor = None
     for d in a.dispositivos:
         disp = _dispositivo(d)
-        z, desfase = marca.puntuacion(pista, disp["id"],
+        # La clave de marca de cada candidato: solo la tienda la sabe calcular.
+        z, desfase = marca.puntuacion(pista, tienda.clave_marca(a.discografica, disp["id"]),
                                       muestras_cancion=None if orig is None else len(orig))
         hay = z > marca.UMBRAL
         print(f"  {disp['nombre']:<14} {disp['id']}  z = {z:6.1f}  {'← MARCA ENCONTRADA' if hay else ''}"
@@ -455,6 +487,8 @@ def cmd_n1_preparar(a):
         f.write(formato.unb64(cab["licencia"]["clave_envuelta"]))
     with open(os.path.join(a.dir, "reglas.bin"), "wb") as f:
         f.write(formato.reglas_binarias(cab, len(tramas)))
+    with open(os.path.join(a.dir, "marca.bin"), "wb") as f:
+        f.write(formato.unb64(cab["licencia"]["marca"]))
     with open(os.path.join(a.dir, "tramas.bin"), "wb") as f:
         for t in tramas:
             f.write(struct.pack(">I", len(t)) + t)
@@ -635,7 +669,8 @@ def cmd_n2_reproducir(a):
                 m.abrir(_leer_blob(a.dispositivo, "d_pub"), _leer_blob(a.dispositivo, "d_priv"),
                         licencia,
                         formato.reglas_binarias(cab, len(tramas)), a.tarjeta, a.disp,
-                        bt_fd=canal.fileno() if canal else -1)
+                        bt_fd=canal.fileno() if canal else -1,
+                        marca=_blob_marca(a.dispositivo, cab) or b"")
                 print(f"  ✓ el módulo ha abierto la canción: {m.estado()['motivo']}")
                 for t in tramas:
                     m.escribir_trama(t)
@@ -677,6 +712,12 @@ def main():
     x.add_argument("--codec", default="flac", choices=list(formato.CODECS),
                    help="flac (sin pérdidas, cifrado selectivo; por defecto) o pcm_s16le")
     x.set_defaults(f=cmd_masterizar)
+
+    x = s.add_parser("alta-marca", help="la clave de marca de un dispositivo, cifrada para él")
+    x.add_argument("--discografica", required=True)
+    x.add_argument("--publica", required=True, help="publica.pem del dispositivo")
+    x.add_argument("-o", "--salida", required=True, help="normalmente DIR_DEL_DISPOSITIVO/marca.bin")
+    x.set_defaults(f=cmd_alta_marca)
 
     x = s.add_parser("vender"); x.add_argument("master")
     x.add_argument("--discografica", required=True)
@@ -732,6 +773,8 @@ def main():
 
     x = s.add_parser("detectar"); x.add_argument("wav")
     x.add_argument("--dispositivos", nargs="+", required=True)
+    x.add_argument("--discografica", required=True,
+                   help="la tienda: su secreto de marca da la clave de cada dispositivo")
     x.add_argument("--original", help="WAV original: comprueba además que lo que sonó es la canción")
     x.set_defaults(f=cmd_detectar)
 

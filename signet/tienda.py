@@ -20,6 +20,7 @@ emparejar, prestar o vender entre llaves, nunca.
 """
 import base64
 import hashlib
+import hmac
 import json
 import os
 import struct
@@ -192,6 +193,37 @@ def revocar(dir_tienda, clave_tienda, dueno: str, dispositivos, motivo: str):
         json.dump(lista, f, indent=1)
     _rehacer_lista(dir_tienda, lista)
     return r
+
+
+# -- Clave de marca de cada dispositivo (SPEC 6.4) -------------------------------
+ETIQUETA_MARCA = b"signet-marca\0"
+
+
+def _secreto_marca(dir_tienda) -> bytes:
+    """El secreto de marca de la tienda (32 bytes, marca.key), que se crea la
+    primera vez. Con él se sacan las claves de marca de todos los dispositivos."""
+    ruta = _ruta(dir_tienda, "marca.key")
+    if not os.path.exists(ruta):
+        fd = os.open(ruta, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(os.urandom(32))
+    with open(ruta, "rb") as f:
+        return f.read()
+
+
+def clave_marca(dir_tienda, id_disp: str) -> bytes:
+    """W = HMAC-SHA256(secreto de marca, "signet-marca" || ID): la clave de
+    marca del dispositivo. Solo la tienda puede calcularla."""
+    return hmac.new(_secreto_marca(dir_tienda), b"signet-marca" + id_disp.encode(),
+                    hashlib.sha256).digest()
+
+
+def entrega_marca(dir_tienda, publica_pem: bytes) -> bytes:
+    """W cifrada para la clave D del dispositivo (RSA-OAEP, etiqueta
+    "signet-marca"): solo su TPM o su TEE la abren. Se puede dar a quien la
+    pida, porque no le sirve a nadie más."""
+    return formato.envolver_clave(clave_marca(dir_tienda, formato.id_dispositivo(publica_pem)),
+                                  publica_pem, ETIQUETA_MARCA)
 
 
 def clave_revocaciones(dir_tienda):

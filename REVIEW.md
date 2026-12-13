@@ -165,7 +165,10 @@ Code: `signet/marca.py` and `n2/modulo/signet_marca.c`; test bench in
 
 A time-frequency patchwork: in every STFT frame (2048 samples, hop 1024), 32
 tiles between ~0.5 and ~6 kHz go up or down by 1 dB according to chips
-derived from the device ID and the frame number. Detection searches the
+derived from a secret per-device key and the frame number (the store derives
+the key from its own secret and gives it to the device wrapped for its TPM
+or TEE key, so nobody else can compute a device's mark;
+[SPEC §6.4](SPEC.md#64-watermark-key)). Detection searches the
 offset over the whole song and the time scale over ±4 %. On real music it
 survives MP3, AAC, Opus down to 32 kbit/s, resampling, 1 % speed and 3 %
 tempo changes, cuts, equalisation and noise; averaging three copies defeats

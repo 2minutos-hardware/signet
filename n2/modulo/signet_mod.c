@@ -1875,7 +1875,8 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 	struct tpm_chip *chip;
 	struct sl_tpm *t;
 	u8 *lic = NULL, reglas[SIGNET_TAM_REGLAS], et[SL_TAM_ETIQUETA];
-	u8 s[SL_TAM_SECRETO], clave[64];
+	u8 s[SL_TAM_SECRETO], clave[64], w[32], *wcifrada = NULL;
+	size_t nw = 0;
 	size_t nclave = 0;
 	u32 nivel_min, nivel;
 	long rc;
@@ -1896,6 +1897,7 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 
 	d = kcalloc(2, sizeof(*d), GFP_KERNEL);
 	lic = kmalloc(MAX_LICENCIA, GFP_KERNEL);
+	wcifrada = kmalloc(MAX_LICENCIA, GFP_KERNEL);
 	if (!d || !lic) {
 		rc = -ENOMEM;
 		goto fin;
@@ -1969,9 +1971,22 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 	 * liberó en este dispositivo. */
 	rc = sl_abrir_licencia(t, s, &d[0], &d[1], lic, a.licencia.len, reglas,
 			       sizeof(reglas), clave, sizeof(clave), &nclave);
-	tpm_cerrar(t, chip);
 	if (rc) {
+		tpm_cerrar(t, chip);
 		motivo(f, "%s%s", explicar_tpm(rc), codigo_tpm(rc, cod));
+		rc = -EACCES;
+		goto fin;
+	}
+	/* La clave de marca: sin ella no se reproduce (si no, la marca saldría de
+	 * algo público y cualquiera podría estampar la de este dispositivo). */
+	rc = !wcifrada || a.marca.len < 1 || a.marca.len > MAX_LICENCIA ? -EINVAL :
+	     copy_from_user(wcifrada, u64_to_user_ptr(a.marca.ptr), a.marca.len) ? -EFAULT :
+	     sl_desenvolver(t, s, &d[0], &d[1], wcifrada, a.marca.len,
+			    (const u8 *)"signet-marca", 13, w, sizeof(w), &nw);
+	tpm_cerrar(t, chip);
+	if (rc || nw != sizeof(w)) {
+		motivo(f, "falta la clave de marca de este dispositivo, o no es suya "
+		       "(hay que darlo de alta en la tienda)");
 		rc = -EACCES;
 		goto fin;
 	}
@@ -2021,7 +2036,7 @@ static long op_abrir(struct signet_fd *f, void __user *arg)
 		rc = -ENOMEM;
 		goto fin;
 	}
-	sl_marca_iniciar(&f->marca, f->id, f->canales, f->mem_marca);
+	sl_marca_iniciar(&f->marca, w, f->canales, f->mem_marca);
 	f->siguiente = 0;
 	f->abierto = true;
 	motivo(f, "sonando%s (nivel %s, dispositivo %s)", f->bt ? " por Bluetooth" : "",
@@ -2034,6 +2049,8 @@ fin:
 	memzero_explicit(clave, sizeof(clave));
 	kfree(d);
 	kfree(lic);
+	kfree_sensitive(wcifrada);
+	memzero_explicit(w, sizeof(w));
 	return rc;
 }
 

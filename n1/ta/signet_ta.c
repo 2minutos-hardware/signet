@@ -200,15 +200,17 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 	TEE_OperationHandle rsa = TEE_HANDLE_NULL;
 	TEE_ObjectInfo info;
 	TEE_Attribute at;
-	uint8_t et[33], h[32], k[256], modulo[256];
-	size_t nk = sizeof(k), nmod = sizeof(modulo);
+	uint8_t et[33], h[32], k[256], modulo[256], w[256];
+	size_t nk = sizeof(k), nmod = sizeof(modulo), nw = sizeof(w);
 	const uint8_t *r;
 	char linea[96];
 	TEE_Result res;
 
+	/* licencia, reglas y la clave de marca cifrada para este dispositivo */
 	if (tipos != TEE_PARAM_TYPES(TEE_PARAM_TYPE_MEMREF_INPUT, TEE_PARAM_TYPE_MEMREF_INPUT,
-				     TEE_PARAM_TYPE_NONE, TEE_PARAM_TYPE_NONE) ||
-	    p[1].memref.size != TAM_REGLAS || p[0].memref.size > 512)
+				     TEE_PARAM_TYPE_MEMREF_INPUT, TEE_PARAM_TYPE_NONE) ||
+	    p[1].memref.size != TAM_REGLAS || p[0].memref.size > 512 ||
+	    p[2].memref.size > 512)
 		return TEE_ERROR_BAD_PARAMETERS;
 	cerrar_cancion(s);
 
@@ -251,6 +253,16 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 		if (res)
 			EMSG("signet: la licencia no es para este dispositivo o sus reglas han sido modificadas");
 	}
+	/* La clave de marca W (SPEC 6.4): sin ella no se reproduce. */
+	if (!res) {
+		TEE_InitRefAttribute(&at, TEE_ATTR_RSA_OAEP_LABEL, "signet-marca", 13);
+		res = TEE_AsymmetricDecrypt(rsa, &at, 1, p[2].memref.buffer,
+					    p[2].memref.size, w, &nw);
+		if (res || nw != 32) {
+			EMSG("signet: falta la clave de marca de este dispositivo, o no es suya");
+			res = res ?: TEE_ERROR_BAD_FORMAT;
+		}
+	}
 	if (rsa != TEE_HANDLE_NULL)
 		TEE_FreeOperation(rsa);
 	if (!res && nk != 32)
@@ -288,10 +300,12 @@ static TEE_Result abrir(struct sesion *s, uint32_t tipos, TEE_Param p[4])
 			res = TEE_ERROR_OUT_OF_MEMORY;
 	}
 	if (res) {
+		TEE_MemFill(w, 0, sizeof(w));
 		cerrar_cancion(s);
 		return res;
 	}
-	sl_marca_iniciar(&s->marca, s->id, s->canales, s->mem_marca);
+	sl_marca_iniciar(&s->marca, w, s->canales, s->mem_marca);
+	TEE_MemFill(w, 0, sizeof(w));
 	s->siguiente = 0;
 	s->abierta = true;
 	snprintf(linea, sizeof(linea), "SIGNET-DAC: INICIO %u %u %s\n",

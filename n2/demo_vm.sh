@@ -87,12 +87,12 @@ titulo "4. Arranque normal (UKI v1): suena, y los ataques desde dentro fallan"
 vm reproducir.sh
 
 titulo "5. Lo que llegó a los altavoces de la VM lleva la marca del dispositivo"
-$S detectar "$C/altavoces.wav" --dispositivos "$C/dispositivo" --original "$C/original.wav"
+$S detectar --discografica "$C/discografica" "$C/altavoces.wav" --dispositivos "$C/dispositivo" --original "$C/original.wav"
 $S grabar "$C/altavoces.wav" "$C/grabacion_analogica.wav" >/dev/null
 echo "  Tras grabarlo en analógico (simulado):"
-$S detectar "$C/grabacion_analogica.wav" --dispositivos "$C/dispositivo" | tail -2
+$S detectar --discografica "$C/discografica" "$C/grabacion_analogica.wav" --dispositivos "$C/dispositivo" | tail -2
 echo "  Control, la canción original:"
-$S detectar "$C/original.wav" --dispositivos "$C/dispositivo" | tail -1
+$S detectar --discografica "$C/discografica" "$C/original.wav" --dispositivos "$C/dispositivo" | tail -1
 
 titulo "6. ACTUALIZACIÓN: la distribución publica la UKI v2 y su aprobación"
 VERSION=2 "$VM/construir.sh" | tail -1
@@ -193,6 +193,9 @@ echo "  B se aprovisiona, da su identidad (la EK de su TPM, con su certificado) 
 echo "  pone un reto a la llave (atestación en los dos sentidos):"
 vm_b identidad.sh
 $S n2-dispositivo "$CB/dispositivo" --nombre "Coche de Ana (B)"
+echo "  La tienda da de alta la clave de marca de B (cifrada para su D):"
+$S alta-marca --discografica "$C/discografica" --publica "$CB/dispositivo/publica.pem" \
+  -o "$CB/dispositivo/marca.bin" | sed 's/^/  /'
 for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CB/dispositivo/$f" "$C/emparejar/B/"; done
 cp "$CB/reto_para_llave.bin" "$C/emparejar/reto_de_b.bin"
 echo
@@ -213,7 +216,7 @@ cp "$C/emparejar/licencia_b.bin" "$CB/"
 
 titulo "19. B reproduce la compra con su copia; lo que suena lleva la marca de B"
 vm_b reproducir_copia.sh
-$S detectar "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" \
+$S detectar --discografica "$C/discografica" "$CB/altavoces.wav" --dispositivos "$C/dispositivo" "$CB/dispositivo" \
   --original "$C/original.wav" | tail -4
 
 titulo "20. B devuelve su copia: ya no la abre, ni con el archivo guardado de antes"
@@ -235,6 +238,8 @@ cp "$C/emparejar/L/"* "$CR/llave/"
 echo "  La llave de Luis se aprovisiona, da su identidad y le pone un reto a la de Ana:"
 vm_r identidad.sh
 $S n2-dispositivo "$CR/dispositivo" --nombre "Luis (R)"
+$S alta-marca --discografica "$C/discografica" --publica "$CR/dispositivo/publica.pem" \
+  -o "$CR/dispositivo/marca.bin" >/dev/null
 for f in identidad.der k.pub d.pub d.crea k.crea; do cp "$CR/dispositivo/$f" "$C/emparejar/R/"; done
 cp "$CR/reto_para_llave.bin" "$C/emparejar/reto_de_r.bin"
 echo
@@ -253,7 +258,7 @@ cp "$C/emparejar/licencia_r.bin" "$CR/"
 
 titulo "23. Luis la reproduce con su licencia; lo que suena lleva su marca"
 vm_r reproducir_vendida.sh
-$S detectar "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" \
+$S detectar --discografica "$C/discografica" "$CR/altavoces.wav" --dispositivos "$C/dispositivo" "$CR/dispositivo" \
   --original "$C/original.wav" | tail -4
 
 titulo "24. ROBO: la tienda revoca la llave de Luis, y las llaves lo aplican"

@@ -57,8 +57,10 @@ TEE. No level asks the listener to buy a chip.
   encrypted data to the kernel module (N2) or the trusted application (N1),
   and gets back at most a status. Decryption, watermarking and audio output
   happen inside.
-- **Forensic watermark.** A mark derived from the device ID is added to the
-  output, as ±1 dB changes in the energy of small time-frequency tiles. Tested
+- **Forensic watermark.** A mark keyed by a per-device secret, which only the
+  store and the device's secure environment know (so nobody else can stamp a
+  device's mark on other audio), is added to the output, as ±1 dB changes in
+  the energy of small time-frequency tiles. Tested
   on seven freely licensed recordings of different genres, it survives
   analogue re-recording, MP3 and AAC, Opus down to 32 kbit/s, resampling,
   1 % speed and 3 % tempo changes, cutting the start, equalisation and noise
