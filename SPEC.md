@@ -309,9 +309,14 @@ by listening tests (section 14).
 watermark keys (6.4), takes the log-energy of each tile in the
 recording, removes what changes slowly or is common to all tiles (the music),
 and correlates it with each candidate's chips, searching the offset over the
-whole song and the time scale over ±4 % (speed changes, which also scale
-frequencies, and tempo changes, which do not). `z` is the normalised maximum
-of the correlation. Calibrated on real music, a device that did not play the
+whole song and the time scale over ±4 % (speed changes, which scale time and
+frequency; tempo changes, which scale only time; and pitch changes, which
+scale only frequency). `z` is the normalised maximum of the correlation. A
+second search handles time scales that vary along the recording: each window
+of about 3 s gets its own offset and scale (up to ±6 %), and dynamic
+programming finds the best chain of windows that advances through the song
+at a consistent rate; its score is calibrated on foreign keys to the same
+scale as the first search, and the larger of the two is reported. Calibrated on real music, a device that did not play the
 recording reaches `z ≈ 6–7` at most; extrapolating that distribution to a
 million candidate devices gives about 8.3, so the reference detector reports
 a match above `z = 10`.
@@ -323,11 +328,25 @@ after a simulated analogue re-recording, MP3 at 64 and 128 kbit/s, AAC
 128 kbit/s, Opus 32 and 64 kbit/s, Vorbis, resampling to 22.05 kHz, a 1 %
 speed change, a 3 % tempo change, cutting the first 10 seconds, equalisation,
 dynamic range compression, downmixing to mono, noise at 20 dB SNR, and MP3
-after re-recording. Averaging two copies from different devices still
-identifies both (z ≥ 14); averaging three identifies all three in 5 of 7
-songs (z 8.6 to 12). Collusion by more devices, and deliberate attacks that
-know the scheme (for example, flattening the energy of each tile), are not
-resisted.
+after re-recording.
+
+Attacks that know the scheme (`marca/banco.py --dedicados`): random gains of
+up to ±3 dB on every marked tile, aligned with the watermark's own grid
+(which costs the attacker more quality than the watermark itself: 19.8 dB
+SNR against 26 dB), leave z almost unchanged (≥ 25.7). Speed changes of
+±5 % that jump every 1.5 s are detected in 7 of 7 songs (z 10.2 to 14.3),
+a slow ±2 % "wow" in 7 of 7 (z ≥ 12.5), and pitch shifts of +2 % and −3 %
+without tempo changes in 7 of 7 (z ≥ 23.2).
+
+Collusion is the weak point. Averaging two copies from different devices
+identifies both (z ≥ 14.7); averaging three identifies all three in 6 of 7
+songs; the median of three, in 5 of 7; keeping the minimum energy of each
+tile among three copies, in 7 of 7; the average of five, in none. These
+figures are for 30-second excerpts: z grows roughly with the square root of
+the length (one recording gave 31.7 at 30 s and 56 at 90 s), so a whole song
+resists more copies, but a group of several devices can still remove the
+watermark. Resisting collusion needs collusion-secure codes (for example,
+Tardos codes) and is left for later (section 14).
 
 ## 9. Player requirements (all levels)
 
@@ -636,9 +655,9 @@ decrypted audio.
 
 - **The analogue hole** cannot be closed, so the design makes copying
   traceable rather than impossible. The watermark (section 8) has been
-  tested against common transformations with real music, but not by ear,
-  not against collusion of three or more devices, and not against attacks
-  designed for it (below and section 14).
+  tested with real music against common transformations and against
+  attacks that know the scheme, but not by ear, and it does not resist
+  collusion of several devices (section 8 and below).
 - **The trusted computing base at N2 is the whole Linux kernel**, plus any
   device that can read memory by DMA if the IOMMU does not restrict it.
   `lockdown=confidentiality` keeps user space, root included, out of kernel
@@ -657,10 +676,8 @@ decrypted audio.
   an analogue recording.
 - **The watermark points at a device but does not prove who leaked.** Its
   key is secret (6.4), so a third party cannot stamp another device's mark,
-  but the store can compute any device's mark. It has not been tested
-  against removal attacks designed for this scheme, such as per-tile
-  dithering in the marked bands, non-uniform time warping, pitch changes
-  without tempo changes, or the median of several copies.
+  but the store can compute any device's mark. Several devices together
+  can remove it by averaging their copies (section 8).
 - **A compromised authority key** allows booting any image with access to S
   on every N2 device. Authorities SHOULD keep this key in an HSM, as
   distributions do for their Secure Boot keys.
@@ -941,8 +958,8 @@ characters plus a check character, in groups of four.
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.
 - Listening tests of the watermark and a psychoacoustic model to adapt its
-  strength; resistance to collusion of three or more devices and to attacks
-  that know the scheme.
+  strength; collusion-secure codes, so that several devices together cannot
+  remove the watermark.
 - A secure audio path for N1 on real hardware; Bluetooth at N1; and, at N2,
   registering the module's A2DP endpoint with BlueZ (the reference player
   only connects an L2CAP channel itself) and testing with a real headset.

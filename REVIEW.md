@@ -182,18 +182,22 @@ derived from a secret per-device key and the frame number (the store derives
 the key from its own secret and gives it to the device wrapped for its TPM
 or TEE key, so nobody else can compute a device's mark;
 [SPEC §6.4](SPEC.md#64-watermark-key)). Detection searches the
-offset over the whole song and the time scale over ±4 %. On real music it
-survives MP3, AAC, Opus down to 32 kbit/s, resampling, 1 % speed and 3 %
-tempo changes, cuts, equalisation and noise; averaging three copies defeats
-it in 2 of 7 songs. It has not been listened to by anyone yet. How audible
-is ±1 dB? What are the obvious attacks we have not tried?
+offset over the whole song and the time scale over ±4 % (speed, tempo or
+pitch), plus a window-by-window search for time scales that vary. On real
+music it survives MP3, AAC, Opus down to 32 kbit/s, resampling, speed, tempo
+and pitch changes, cuts, equalisation and noise, and attacks that know the
+scheme: ±3 dB random gains on the marked tiles, speed jumping by ±5 % every
+1.5 s, pitch shifts. Collusion is the weak point: averaging three copies
+defeats it in 1 of 7 songs (30-second excerpts), five copies in all of them.
+It has not been listened to by anyone yet. How audible is ±1 dB? What are
+the obvious attacks we have not tried? Which collusion-secure code would you
+use with a scheme like this?
 
 ## Known gaps
 
-- No real hardware beyond the TPM core; no listening tests of the watermark,
-  and no tests yet against removal attacks designed for it (per-tile
-  dithering, non-uniform time warping, pitch shifts without tempo changes,
-  the median of several copies).
+- No real hardware beyond the TPM core; no listening tests of the watermark;
+  and the watermark does not resist collusion of several devices (averaging
+  five copies removes it).
 - At N2, USB and HDMI outputs allow a digital copy (with the watermark); they
   should probably be allowed only when the label permits digital outputs, as
   Bluetooth is.

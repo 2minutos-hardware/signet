@@ -777,6 +777,51 @@ Lo que queda: en N3, W la ve el dueño del dispositivo (N3 no tiene entorno
 seguro); y la tienda puede calcular cualquier marca, así que una marca señala
 un dispositivo, pero por sí sola no prueba que su dueño filtrara la grabación.
 
+## Ataques a la marca que conocen el esquema
+
+La misma revisión pedía probar ataques pensados para esta marca, no solo los
+habituales. `marca/banco.py --dedicados` los mide con las siete grabaciones,
+y también el coste para quien ataca (SNR del audio atacado frente al original
+sin marca; la marca sola está a 26 dB). Los cálculos pesados se hacen en
+Actions (`calibrar-marca.yml`, a mano), no en el equipo local.
+
+Con la detección de antes, dos cosas la quitaban: la velocidad a trozos
+(±5 % cada 1,5 s: 0 de 7) y, en parte, el cambio de tono sin cambiar el tempo
+(z bajaba a 10–14). Se ha cambiado la detección:
+
+- la búsqueda global prueba también el **tono** (frecuencias escaladas, el
+  tiempo no);
+- una búsqueda **por ventanas** de unos 3 s, cada una con su desfase y su
+  escala (hasta ±6 %), unidas por programación dinámica: la cadena tiene que
+  avanzar por la canción a un ritmo coherente. Su puntuación se calibra con
+  claves ajenas sobre música real (media 3,86 y desviación 0,34 por ventana
+  con grabaciones de 30 s) y se pasa a la escala de la global, con el mismo
+  umbral. Con grabaciones de 90 s, las claves ajenas no pasan de 5,96: la
+  calibración es conservadora con grabaciones más largas.
+
+Resultados (umbral z = 10, 7 canciones de 30 s):
+
+| Ataque | detecta | z mínimo | coste |
+|---|---|---|---|
+| ganancias aleatorias de ±1/±2/±3 dB en las casillas de la marca | 7/7 | 25,7 | 24,8 / 22,3 / 19,8 dB |
+| velocidad a trozos ±5 % cada 1,5 s | 7/7 (antes 0/7) | 10,2 | — |
+| «wow» ±2 % (periodo 4 s) | 7/7 | 12,5 | — |
+| tono +2 % / −3 % sin cambiar el tempo | 7/7 | 23,2 | — |
+| colusión: media de 2 copias | 7/7 | 14,7 | 29 dB |
+| colusión: media de 3 copias | 6/7 | 9,8 | 30,7 dB |
+| colusión: mediana de 3 copias | 5/7 | 9,7 | 29,2 dB |
+| colusión: mínimo por casilla de 3 copias | 7/7 | 13,2 | 26,5 dB |
+| colusión: media de 5 copias | 0/7 | 6,1 | 32,9 dB |
+
+Los ataques habituales siguen igual (`marca/banco.py --colusion`: todos 7/7,
+z mínimo 16,2). Las claves ajenas no pasan de 7,0.
+
+La **colusión es el punto débil**: varios dispositivos juntos quitan la
+marca. Con una canción entera aguanta más (z crece más o menos con la raíz
+de la duración: 31,7 a 30 s y 56 a 90 s en una grabación), pero no lo
+resuelve. Haría falta un código resistente a la colusión (por ejemplo, de
+Tardos), que queda pendiente.
+
 ## Fuzzing
 
 En N2 hay que confiar en el kernel entero: un fallo de memoria en el código
