@@ -133,8 +133,12 @@ Read: [SPEC §10.2](SPEC.md#102-boot-phases),
    kernel. SBAT changes are not handled yet. Is the reasoning right?
 3. Self-approval: a device may approve a UKI signed by the foundation key,
    computing its PCR 11 at `enter-initrd` from the image the way
-   `systemd-stub` measures it. Any pitfalls (profiles, sections, versions of
-   systemd-stub)?
+   `systemd-stub` measures it. We compared it against real boots with the
+   stubs of systemd 255, 257, 261 and 263 (`n2/pruebas/uki/comparar_stub.py`),
+   which found three differences we fixed: empty sections, repeated sections
+   (255 takes the last, later stubs the first: now refused) and `.ucode`
+   (only measured from 256: the stub version is read from `.sdmagic`). Any
+   other pitfalls we have not thought of?
 4. N2 requires lockdown=confidentiality, raised by the helper in the
    initramfs. Is that sufficient to keep S and the song keys away from root,
    given what still runs as root after boot?

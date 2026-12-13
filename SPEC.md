@@ -521,16 +521,31 @@ compiled into the module, and a `.signet` section containing
    signature (`SpcIndirectDataContent`) covers exactly that hash and chains
    to the foundation certificate;
 2. computes the PCR 11 value at `enter-initrd` as `systemd-stub` measures
-   it: for each section present, in the order `.linux`, `.osrel`, `.cmdline`,
-   `.initrd`, `.ucode`, `.splash`, `.dtb`, `.uname`, `.sbat`, `.pcrpkey`,
-   `.dtbauto`, `.hwids`, `.efifw`, an extend with `H(name || 0x00)` and
-   another with `H(first VirtualSize bytes of the section)`, then
-   `H("enter-initrd")`. UKIs with several profiles (`.profile`) are refused;
+   it: for each non-empty section present, in the order `.linux`, `.osrel`,
+   `.cmdline`, `.initrd`, `.ucode`, `.splash`, `.dtb`, `.uname`, `.sbat`,
+   `.pcrpkey`, an extend with `H(name || 0x00)` and another with
+   `H(first VirtualSize bytes of the section)`, then `H("enter-initrd")`.
+   Section names compare up to the first NUL. `.ucode` counts only if the
+   stub is version 256 or later, read from the stub's `.sdmagic` section
+   (`LoaderInfo: systemd-stub <version>`), which the signature covers.
+   The module refuses the UKI if: a measured section appears more than once
+   (systemd 255 measures the last one, later stubs the first); a section's
+   VirtualSize exceeds its raw size; the stub version cannot be read; or it
+   has `.profile`, `.dtbauto`, `.hwids` or `.efifw` (the stub picks among
+   them at boot);
 3. signs the local approval SGL1 for that PCR 11 with threshold
    `base + version`.
 
 The `.signet` section is covered by the signature but not measured, so it
 does not change PCR 11.
+
+These rules were checked by booting: `n2/pruebas/uki/comparar_stub.py`
+builds normal and unusual UKIs (repeated sections, junk after the NUL in a
+name, empty sections, a section table in a different order from the file,
+non-zero padding, upper-case names, `.ucode`, `.hwids`, `.profile`) with the
+stubs of systemd 255, 257, 261 and 263, boots each in QEMU with OVMF and a
+software TPM, and reads PCR 11. For every UKI the module accepts, the value
+is exactly the one the stub left.
 
 ### 10.6 Re-sealing after a Secure Boot database update
 

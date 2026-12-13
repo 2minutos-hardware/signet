@@ -453,8 +453,8 @@ aprobar-uki DIR UKI.efi` pasa la UKI entera al módulo, que:
 1. calcula su hash Authenticode y comprueba con `verify_pkcs7_signature` que
    la firma es de la fundación y cubre ese hash (`signet_uki.c`; el kernel
    no exporta `verify_pefile_signature`, así que el hash lo hace el módulo);
-2. calcula su PCR 11 en `enter-initrd` como `systemd-stub` (comprobado contra
-   `systemd-measure`);
+2. calcula su PCR 11 en `enter-initrd` como `systemd-stub` (comprobado
+   arrancando UKI con stubs de verdad: véase abajo);
 3. firma con K la aprobación local con umbral base + versión.
 
 La sección `.signet` va firmada pero systemd-stub no la mide, así que no
@@ -462,6 +462,24 @@ cambia el PCR 11. Una UKI firmada por otra clave, o con un byte cambiado,
 no se aprueba. `n2/pruebas/prueba_uki.c` comprueba en espacio de usuario el
 hash (contra `hash-to-efi-sig-list`), el PCR 11 (contra `systemd-measure`) y
 la firma.
+
+**Comparado con systemd-stub arrancado.** `systemd-measure` no basta: lo que
+cuenta es lo que mide el stub al arrancar, y cambia con la versión.
+`n2/pruebas/uki/comparar_stub.py` (en Actions, `uki-stub.yml`) construye UKI
+normales y raras con los stubs de systemd 255 (Ubuntu 24.04), 257 (Debian
+13), 261 (Ubuntu 26.10) y 263 (Debian sid), las arranca en QEMU + OVMF +
+swtpm con un initrd mínimo que lee el PCR 11 y lo compara con el del módulo.
+Encontró tres diferencias, ya corregidas:
+
+- una sección vacía no la mide ningún stub (el módulo la medía);
+- con una sección medida repetida, systemd 255 mide la última y los stubs
+  nuevos la primera: ahora el módulo rechaza la UKI;
+- `.ucode` solo la miden los stubs desde la 256: el módulo lee la versión
+  del stub de su sección `.sdmagic` (firmada con la UKI).
+
+`.dtbauto`, `.hwids` y `.efifw` (el stub elige entre varias según el equipo)
+se rechazan, como `.profile`. Con todo eso, cada UKI que el módulo acepta da
+exactamente el PCR 11 real con los cuatro stubs.
 
 ## Emparejamiento (SPEC 13)
 
