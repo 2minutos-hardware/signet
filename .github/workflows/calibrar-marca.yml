@@ -1,0 +1,53 @@
+# Cálculos pesados de la marca de agua, a mano (Actions > Calibrar la marca >
+# Run workflow): calibrar la detección por ventanas con claves ajenas, o pasar
+# el banco de ataques con música real. Descarga las siete grabaciones de
+# prueba de Wikimedia Commons (marca/descargar_musica.py).
+name: Calibrar la marca
+
+on:
+  workflow_dispatch:
+    inputs:
+      tarea:
+        description: "calibrar, banco o dedicados (el banco de ataques que conocen el esquema)"
+        default: calibrar
+        type: choice
+        options: [calibrar, banco, dedicados]
+
+permissions:
+  contents: read
+
+jobs:
+  marca:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Paquetes
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            python3-numpy python3-cryptography ffmpeg
+
+      - name: Música de prueba (Wikimedia Commons, licencias libres)
+        run: python3 marca/descargar_musica.py
+
+      - name: Calibrar la detección por ventanas
+        if: inputs.tarea == 'calibrar'
+        run: python3 marca/calibrar.py --claves 192 --procesos 4
+
+      - name: Banco de ataques habituales (con colusión)
+        if: inputs.tarea == 'banco'
+        run: python3 marca/banco.py --colusion 2>/dev/null | tee resultado.txt
+
+      - name: Banco de ataques dedicados
+        if: inputs.tarea == 'dedicados'
+        run: python3 marca/banco.py --dedicados 2>/dev/null | tee resultado.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marca-${{ inputs.tarea }}
+          path: |
+            calibracion.json
+            resultado.txt
+          if-no-files-found: ignore

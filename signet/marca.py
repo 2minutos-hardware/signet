@@ -120,16 +120,60 @@ def _blanquear(L: np.ndarray) -> np.ndarray:
     return np.clip(D, -3, 3)
 
 
+def _curvas(P, L_de, sub, desde, hasta, FC, n, K, modos, escalas):
+    """Para el trozo P[desde:hasta) de la grabación: por cada modo y escala,
+    la correlación normalizada (z) con los chips en cada desfase de la canción.
+    Devuelve una lista de (z, número de tramas, fase, desplazamiento)."""
+    res = []
+    for modo in modos:
+        for e in escalas:
+            s = 1 + e
+            if modo != "velocidad" and abs(e) < 1e-9:
+                continue
+            L = L_de(s if modo in ("velocidad", "tono") else 1.0)
+            paso = sub / s if modo in ("velocidad", "tempo") else float(sub)
+            for fase in range(sub):
+                ini = desde + fase
+                cuantas = int((min(hasta, len(L)) - 1 - ini) / paso)
+                if cuantas < 20:
+                    continue
+                pos = ini + paso * np.arange(cuantas)
+                i0 = np.floor(pos).astype(int)
+                f = (pos - i0)[:, None]
+                Lr = L[i0] * (1 - f) + L[np.minimum(i0 + 1, len(L) - 1)] * f
+                D = _blanquear(Lr)
+                corr = np.fft.irfft((FC * np.conj(np.fft.rfft(D, n, axis=0))).sum(axis=1), n)
+                # desfases de -len(D) tramas (el trozo empieza antes que la
+                # canción) a K (empieza a mitad de la canción)
+                corr = np.concatenate([corr[n - len(D):], corr[:K]])
+                res.append(((corr - corr.mean()) / (corr.std() + 1e-12), len(D), fase))
+    return res
+
+
+# Calibración de la detección por ventanas (sin la marca, con claves ajenas y
+# música real): media y desviación de su máximo, para ponerla en la misma
+# escala que la búsqueda global (media 5,8 y desviación 0,24 sin la marca).
+_VENT_MEDIA, _VENT_DESV = None, None
+
+
 def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
-               muestras_cancion: int | None = None, escala_max: float = 0.04):
+               muestras_cancion: int | None = None, escala_max: float = 0.04,
+               ventanas: bool = True):
     """(z, desfase): z > UMBRAL indica que la marca de la clave `w` está presente.
+
+    Dos búsquedas, y vale la mayor:
+    - global: un solo desfase en toda la canción y una sola escala de tiempo
+      (hasta ±escala_max), de velocidad (tiempo y frecuencias), de tempo
+      (solo tiempo) o de tono (solo frecuencias);
+    - por ventanas de unos 3 s, cada una con su propia escala (hasta ±6 %),
+      unidas por programación dinámica: tienen que avanzar por la canción a un
+      ritmo coherente. Así aguanta cambios de velocidad a trozos.
 
     El desfase (en muestras, con una resolución de unos H) es dónde empieza
     la canción en la grabación (negativo si la grabación empieza a mitad de la
-    canción). Se busca en toda
-    la canción (`muestras_cancion`; si no se sabe, la grabación más un minuto)
-    y en escalas de tiempo de hasta ±escala_max. `desfase_max` se ignora: se
-    mantiene por compatibilidad."""
+    canción). Se busca en toda la canción (`muestras_cancion`; si no se sabe,
+    la grabación más un minuto). `desfase_max` se ignora: se mantiene por
+    compatibilidad."""
     sub = 4
     P = _espectro(grabacion, H // sub)
     if muestras_cancion is None:
@@ -137,35 +181,61 @@ def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
     K = muestras_cancion // H + 2
     C = chips(w, K)
     Cb = C - 0.5 * (np.roll(C, 1, 0) + np.roll(C, -1, 0))
-    n = 1 << int(np.ceil(np.log2(len(P) / sub * (1 + escala_max) + K + 2)))
+    n = 1 << int(np.ceil(np.log2(len(P) / sub * 1.07 + K + 2)))
     FC = np.fft.rfft(Cb, n, axis=0)
-    L_tempo = _casillas(P, 1.0)
-    escalas = np.arange(-escala_max, escala_max + 1e-9, 0.0005)
+    cache = {}
+
+    def L_de(s):
+        clave_s = round(s, 6)
+        if clave_s not in cache:
+            cache[clave_s] = _casillas(P, s)
+        return cache[clave_s]
+
     mejor = (-1e9, 0)
-    for modo in ("velocidad", "tempo"):
-        for e in escalas:
-            s = 1 + e
-            if modo == "tempo" and abs(e) < 1e-9:
-                continue
-            L = _casillas(P, s) if modo == "velocidad" else L_tempo
-            paso = sub / s
-            for fase in range(sub):
-                pos = fase + paso * np.arange(int((len(L) - 1 - fase) / paso))
-                if len(pos) < 20:
-                    continue
-                i0 = np.floor(pos).astype(int)
-                f = (pos - i0)[:, None]
-                Lr = L[i0] * (1 - f) + L[np.minimum(i0 + 1, len(L) - 1)] * f
-                D = _blanquear(Lr)
-                corr = np.fft.irfft((FC * np.conj(np.fft.rfft(D, n, axis=0))).sum(axis=1), n)
-                # desfases de -len(D) tramas (la grabación empieza antes que la
-                # canción) a K (empieza a mitad de la canción)
-                corr = np.concatenate([corr[n - len(D):], corr[:K]])
-                z = (corr - corr.mean()) / (corr.std() + 1e-12)
-                i = int(np.argmax(z))
-                if z[i] > mejor[0]:
-                    mejor = (float(z[i]), (len(D) - i) * H - fase * (H // sub) + N)
+    escalas = np.arange(-escala_max, escala_max + 1e-9, 0.0005)
+    for z, nd, fase in _curvas(P, L_de, sub, 0, len(P), FC, n, K,
+                               ("velocidad", "tempo", "tono"), escalas):
+        i = int(np.argmax(z))
+        if z[i] > mejor[0]:
+            mejor = (float(z[i]), (nd - i) * H - fase * (H // sub) + N)
+    if ventanas and _VENT_MEDIA is not None:
+        zv, desfase = _por_ventanas(P, L_de, sub, FC, n, K)
+        if zv is not None:
+            zv = 5.8 + 0.24 * (zv - _VENT_MEDIA) / _VENT_DESV
+            if zv > mejor[0]:
+                mejor = (float(zv), desfase)
     return mejor
+
+
+def _por_ventanas(P, L_de, sub, FC, n, K, tramas=128, margen=0.06):
+    """Detección por ventanas de `tramas` tramas (unos 3 s): z de la mejor
+    cadena de desfases, normalizada como una búsqueda global (suma / raíz)."""
+    V = tramas * sub
+    nv = len(P) // V
+    if nv < 3:
+        return None, 0
+    M = int(tramas * (1 + margen)) + 2
+    escalas = np.arange(-margen, margen + 1e-9, 0.005)
+    curvas = []
+    for v in range(nv):
+        zw = np.full(M + K, -1e9)
+        for z, nd, fase in _curvas(P, L_de, sub, v * V, (v + 1) * V, FC, n, K,
+                                   ("velocidad", "tempo", "tono"), escalas):
+            # z[j] es el desfase j - nd (tramas de la canción): índice j - nd + M
+            ini = M - nd
+            zw[max(ini, 0):ini + len(z)] = np.maximum(zw[max(ini, 0):ini + len(z)],
+                                                      z[max(-ini, 0):])
+        curvas.append(zw)
+    lo, hi = int(tramas * (1 - margen)) - 1, int(np.ceil(tramas * (1 + margen))) + 1
+    S = curvas[0]
+    for v in range(1, nv):
+        mejor_prev = np.full_like(S, -1e9)
+        for d in range(lo, hi + 1):
+            mejor_prev[d:] = np.maximum(mejor_prev[d:], S[:-d])
+        S = curvas[v] + mejor_prev
+    i = int(np.argmax(S))
+    # el desfase aproximado: dónde empieza la canción respecto a la primera ventana
+    return float(S[i] / np.sqrt(nv)), (M - (i - (nv - 1) * tramas)) * H + N
 
 
 def simular_grabacion(audio: np.ndarray, frecuencia: int, seed: int = 7) -> np.ndarray:
