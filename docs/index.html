@@ -170,7 +170,7 @@
   <ul class="lista">
     <li class="aun">Real hardware, beyond the TPM: the TPM core has run on a laptop's AMD Pluton (its endorsement key verified up to Microsoft's root), but the kernel module and the TEE still run in emulators.</li>
     <li class="aun">Physical attacks on the chips, and a real secure audio path for N1.</li>
-    <li class="aun">Listening tests of the watermark, and resistance to averaging copies from three or more devices and to removal attacks designed for it. The mark points at a device; on its own it doesn't prove who leaked.</li>
+    <li class="aun">Listening tests of the watermark, and resistance to collusion: it survives attacks designed for it, but several devices averaging their copies can remove it. The mark points at a device; on its own it doesn't prove who leaked.</li>
     <li class="aun">Protection against digital copies through USB or HDMI outputs: a computer posing as a USB sound card, or an HDMI capture device, still receives the audio digitally (watermarked).</li>
     <li class="aun">Protection against bugs in the Linux kernel itself: on a PC, the whole kernel is trusted, not only Signet's module.</li>
     <li class="aun">Bluetooth with a real headset: the kernel module already encodes SBC itself and refuses virtual controllers, but the test VM has no Bluetooth.</li>
