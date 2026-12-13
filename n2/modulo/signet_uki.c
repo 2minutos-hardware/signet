@@ -70,11 +70,14 @@ int sl_uki_examinar(const u8 *pe, size_t n, struct sl_uki *u)
 	if (le32(pe + opt + 108) < 5)			/* NumberOfRvaAndSizes */
 		return -EINVAL;
 	dirs = opt + 112;
+	sec = opt + le16(pe + pe_off + 20);		/* tras la cabecera opcional */
+	/* Primero que las cabeceras (y la entrada de la tabla de certificados)
+	 * están dentro del archivo; después, leerlas. */
+	if (dirs + 5 * 8 > cab || cab > n || sec + 40 * (size_t)ns > cab)
+		return -EINVAL;
 	cert_pos = le32(pe + dirs + 4 * 8);
 	cert_tam = le32(pe + dirs + 4 * 8 + 4);
-	sec = opt + le16(pe + pe_off + 20);		/* tras la cabecera opcional */
-	if (dirs + 5 * 8 > cab || cab > n || sec + 40 * (size_t)ns > cab ||
-	    !cert_tam || cert_pos < cab || cert_pos > n || cert_tam > n - cert_pos)
+	if (!cert_tam || cert_pos < cab || cert_pos > n || cert_tam > n - cert_pos)
 		return -EINVAL;
 
 	for (i = 0; i < ns; i++) {
@@ -122,7 +125,9 @@ int sl_uki_examinar(const u8 *pe, size_t n, struct sl_uki *u)
 	sl_sha256_acabar(h, u->authenticode);
 
 	/* La firma: el primer WIN_CERTIFICATE, PKCS#7 SignedData. */
-	if (cert_tam < 8 || le32(pe + cert_pos) > cert_tam ||
+	/* dwLength: al menos su propia cabecera (8 bytes), o nfirma daría la
+	 * vuelta (unos 4 GB) y se leería fuera de la UKI. */
+	if (cert_tam < 8 || le32(pe + cert_pos) < 8 || le32(pe + cert_pos) > cert_tam ||
 	    le16(pe + cert_pos + 4) != 0x0200 || le16(pe + cert_pos + 6) != 0x0002)
 		return -EINVAL;
 	u->firma = pe + cert_pos + 8;

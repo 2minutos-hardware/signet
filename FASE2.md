@@ -759,6 +759,35 @@ Lo que queda: en N3, W la ve el dueño del dispositivo (N3 no tiene entorno
 seguro); y la tienda puede calcular cualquier marca, así que una marca señala
 un dispositivo, pero por sí sola no prueba que su dueño filtrara la grabación.
 
+## Fuzzing
+
+En N2 hay que confiar en el kernel entero: un fallo de memoria en el código
+del módulo que analiza entrada no fiable dejaría leer S. Ese código se prueba
+ahora con libFuzzer, ASan y UBSan (`n2/pruebas/fuzz/`, un minuto por arnés en
+cada push):
+
+- `fuzz_flac`: tramas FLAC (quien tiene el archivo).
+- `fuzz_uki`: la UKI que root da para autoaprobarla.
+- `fuzz_registros`: lo que llega por ioctl (listas de revocaciones,
+  aprobaciones, revocaciones de la autoridad, aprobaciones locales, la cadena
+  de certificados de otro dispositivo) y la repetición del PCR 7 con un
+  registro de eventos.
+- `fuzz_tpm`: respuestas del TPM, con un TPM falso que contesta lo que da el
+  fuzzer (alguien interpuesto en el bus), en las órdenes de cada arranque y
+  de lectura del estado.
+
+Las primeras ejecuciones encontraron **dos lecturas fuera de límites en el
+analizador de UKI**, las dos al alcance de root con una UKI preparada:
+
+1. Si el campo de longitud del bloque de firma (`dwLength`) valía menos de 8,
+   la longitud de la firma daba la vuelta (unos 4 GB) y el verificador PKCS#7
+   habría leído memoria del kernel fuera de la UKI.
+2. La entrada de la tabla de certificados se leía antes de comprobar que las
+   cabeceras estaban dentro del archivo.
+
+Corregidos los dos, los cuatro arneses pasan 5 minutos (de 3 a 68 millones de
+entradas) sin fallos.
+
 ## Comparación con Ubuntu (secboot) y Windows (BitLocker)
 
 | | Signet N2 | Ubuntu, cifrado con TPM (secboot) | Windows (BitLocker) |

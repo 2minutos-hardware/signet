@@ -150,7 +150,9 @@ Read: [FASE2.md](FASE2.md) (in Spanish) and the code in `n2/modulo/`.
    (never `snd-aloop`), and over Bluetooth only to a connected L2CAP channel
    that does not go through a virtual controller. How weak is this filter?
 3. It runs non-trivial code on untrusted input in the kernel: a FLAC
-   decoder (tested sample by sample against libFLAC and fuzzed), a
+   decoder (tested sample by sample against libFLAC), a UKI parser, a replay
+   of the firmware event log and the parsing of TPM responses (all fuzzed in
+   CI, `n2/pruebas/fuzz/`), a
    fixed-point watermark (matches the Python reference within one LSB) and an
    SBC encoder (same quality as BlueZ's libsbc). Anything that worries you?
 
@@ -191,8 +193,11 @@ is ±1 dB? What are the obvious attacks we have not tried?
 - At N2, USB and HDMI outputs allow a digital copy (with the watermark); they
   should probably be allowed only when the label permits digital outputs, as
   Bluetooth is.
-- The kernel code that parses untrusted input is not fuzzed in CI (only the
-  FLAC decoder, by hand); the UKI parser and TPM responses not at all.
+- The kernel code that parses untrusted input (FLAC frames, the UKI for
+  self-approval, the records that come through ioctls, the firmware event
+  log and TPM responses) is fuzzed in CI for one minute per harness
+  (`n2/pruebas/fuzz/`). The first runs found two out-of-bounds reads in the
+  UKI parser (now fixed); longer runs and more harnesses would be welcome.
 - At N1, no device attestation and no real secure audio path.
 - Bluetooth at N2 has only been tested outside the kernel (there is no
   Bluetooth in the test VM), and the player does not yet register an A2DP

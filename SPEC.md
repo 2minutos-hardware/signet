@@ -633,7 +633,9 @@ decrypted audio.
   against a legitimate kernel with a vulnerability. Code that runs in the
   kernel on attacker-controlled input (the FLAC decoder, the UKI parser for
   self-approval, the PCR 7 event-log replay, responses from the TPM) is the
-  most likely place for such a bug. N1 has a much smaller TCB (the TEE).
+  most likely place for such a bug. It is fuzzed with libFuzzer, ASan and
+  UBSan in continuous integration (`n2/pruebas/fuzz/`); the first runs found
+  two out-of-bounds reads in the UKI parser, now fixed. N1 has a much smaller TCB (the TEE).
 - **Digital outputs.** See 9, item 5: at N2 a recording made from a USB
   gadget or an HDMI capture device is digital and lossless (with the
   watermark), which makes removal attacks on the watermark easier than from
@@ -916,8 +918,6 @@ characters plus a check character, in groups of four.
 - Restricting USB and HDMI audio outputs at N2 to releases that allow
   digital outputs (as Bluetooth is), since the player cannot tell a real
   device from a capturing one (9, item 5).
-- Fuzzing, in continuous integration, of the code that runs in the kernel on
-  untrusted input (12).
 - Lossy codecs (Opus), and FLAC above 16 bits per sample.
 - The formats of the ownership records of section 13, attestation at N1,
   and a dedicated chip as personal key.

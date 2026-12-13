@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends \
             swtpm swtpm-tools gnutls-bin tpm2-tools libtss2-tcti-swtpm0t64 \
             libssl-dev python3-cryptography python3-numpy libflac12t64 \
-            dbus python3-gi gir1.2-glib-2.0 libsbc1
+            dbus python3-gi gir1.2-glib-2.0 libsbc1 clang libclang-rt-18-dev
           swtpm --version | head -1
           tpm2_startup --version | head -1
 
@@ -37,6 +37,9 @@ jobs:
 
       - name: Marca de agua del módulo (igual que la de Python; detección tras ataques)
         run: python3 n2/pruebas/prueba_marca.py
+
+      - name: Fuzzing del código del módulo que analiza entrada no fiable (libFuzzer, 1 min cada uno)
+        run: n2/pruebas/fuzz/ejecutar.sh 60
 
       - name: Codificador SBC del módulo (frente al de libsbc)
         run: python3 n2/pruebas/prueba_sbc.py
