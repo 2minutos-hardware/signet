@@ -13,7 +13,8 @@ know.
 
 To answer, please [open an issue](https://github.com/2minutos-hardware/signet/issues)
 (one per topic is ideal). Short answers like "this is broken because…" or "X
-already solves this" are very welcome.
+already solves this" are very welcome. If what you found is an attack that works, please
+report it privately instead ([SECURITY.md](SECURITY.md)).
 
 ## What it claims, and what it doesn't
 

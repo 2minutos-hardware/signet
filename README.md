@@ -23,6 +23,8 @@ device.
 > Nothing here has been security-reviewed, and it is not meant to protect
 > real content yet. **If you know TPMs, measured boot, the Linux kernel,
 > TEEs or audio watermarking, [here is what we would like you to look at](REVIEW.md).**
+> How to take part: [CONTRIBUTING.md](CONTRIBUTING.md); security problems,
+> privately: [SECURITY.md](SECURITY.md).
 
 **Specification:** [SPEC.md](SPEC.md), version 0.1 (draft). It covers the
 file format, the licence, the watermark, and the N2 and N1 profiles, with
