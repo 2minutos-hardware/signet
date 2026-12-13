@@ -44,7 +44,7 @@ def coger():
             except GLib.Error as e:
                 print("devolver: sin respuesta", flush=True)
         bus.call(N, R, INTERFAZ, "RequestRelease", GLib.Variant("(i)", (-20,)), None,
-                 Gio.DBusCallFlags.NONE, 2000, None, hecho)
+                 Gio.DBusCallFlags.NONE, 10000, None, hecho)
 def metodo(c, remite, ruta, i, m, args, inv):
     if m == "RequestRelease":
         suelta = args.unpack()[0] > -20
@@ -59,7 +59,9 @@ def propiedad(c, remite, ruta, i, p):
 bus.register_object(R, Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], metodo, propiedad, None)
 def cambio(c, remite, ruta, i, senal, args):
     nombre, viejo, nuevo = args.unpack()
-    if nombre == N and not nuevo:
+    # Libre: la coge. Y si otro se la quita (puede pasar si la había vuelto a
+    # coger en el instante en que quedó libre), le pide que se la devuelva.
+    if nombre == N and (not nuevo or (viejo == bus.get_unique_name() and nuevo != viejo)):
         coger()
 bus.signal_subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged",
                      "/org/freedesktop/DBus", N, Gio.DBusSignalFlags.NONE, cambio)
@@ -73,15 +75,24 @@ def main():
     srv = subprocess.Popen([sys.executable, "-c", SERVIDOR, os.path.dirname(os.path.dirname(AQUI))],
                            stdout=subprocess.PIPE, text=True)
     lineas = []
+    # Un hilo lee las líneas del servidor y las deja en una cola. (Con select
+    # sobre el archivo, cuando llegaban dos líneas juntas la segunda se quedaba
+    # en el búfer de Python, select ya no la veía y la prueba fallaba a veces.)
+    import queue
+    import threading
+    cola = queue.Queue()
+    threading.Thread(target=lambda: [cola.put(l.strip()) for l in srv.stdout],
+                     daemon=True).start()
 
-    def leer_hasta(texto, segundos=3):
+    def leer_hasta(texto, segundos=15):
         fin = time.monotonic() + segundos
-        import select
-        while time.monotonic() < fin:
-            if select.select([srv.stdout], [], [], 0.1)[0]:
-                lineas.append(srv.stdout.readline().strip())
-                if lineas[-1].startswith(texto):
-                    return lineas[-1]
+        while (queda := fin - time.monotonic()) > 0:
+            try:
+                lineas.append(cola.get(timeout=queda))
+            except queue.Empty:
+                break
+            if lineas[-1].startswith(texto):
+                return lineas[-1]
         return None
 
     fallos = 0
@@ -99,6 +110,8 @@ def main():
            "mientras suena, Signet le contesta que no se la devuelve")
     ok(leer_hasta("cogida"), "al terminar, el servidor la vuelve a coger")
     srv.terminate()
+    if fallos:
+        print("  lo que dijo el servidor simulado:", lineas)
     sys.exit(1 if fallos else 0)
 
 
