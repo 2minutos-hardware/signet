@@ -150,10 +150,12 @@ def _curvas(P, L_de, sub, desde, hasta, FC, n, K, modos, escalas):
     return res
 
 
-# Calibración de la detección por ventanas (sin la marca, con claves ajenas y
-# música real): media y desviación de su máximo, para ponerla en la misma
-# escala que la búsqueda global (media 5,8 y desviación 0,24 sin la marca).
-_VENT_MEDIA, _VENT_DESV = None, None
+# Calibración de la detección por ventanas (marca/calibrar.py, en Actions:
+# claves ajenas sobre música real). Sin la marca, la mejor cadena de nv
+# ventanas suma unos nv·_VENT_MEDIA, con una desviación de raíz(nv)·_VENT_DESV;
+# se pasa a la escala de la búsqueda global (media 5,8 y desviación 0,24 sin la
+# marca), y así vale el mismo umbral.
+_VENT_MEDIA, _VENT_DESV = 3.8552, 0.3441
 
 
 def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
@@ -199,9 +201,9 @@ def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
         if z[i] > mejor[0]:
             mejor = (float(z[i]), (nd - i) * H - fase * (H // sub) + N)
     if ventanas and _VENT_MEDIA is not None:
-        zv, desfase = _por_ventanas(P, L_de, sub, FC, n, K)
-        if zv is not None:
-            zv = 5.8 + 0.24 * (zv - _VENT_MEDIA) / _VENT_DESV
+        S, nv, desfase = _por_ventanas(P, L_de, sub, FC, n, K)
+        if S is not None:
+            zv = 5.8 + 0.24 * (S - nv * _VENT_MEDIA) / (np.sqrt(nv) * _VENT_DESV)
             if zv > mejor[0]:
                 mejor = (float(zv), desfase)
     return mejor
@@ -209,11 +211,11 @@ def puntuacion(grabacion: np.ndarray, w, desfase_max: int = 0,
 
 def _por_ventanas(P, L_de, sub, FC, n, K, tramas=128, margen=0.06):
     """Detección por ventanas de `tramas` tramas (unos 3 s): z de la mejor
-    cadena de desfases, normalizada como una búsqueda global (suma / raíz)."""
+    cadena de desfases: (suma de sus z, número de ventanas, desfase)."""
     V = tramas * sub
     nv = len(P) // V
     if nv < 3:
-        return None, 0
+        return None, nv, 0
     M = int(tramas * (1 + margen)) + 2
     escalas = np.arange(-margen, margen + 1e-9, 0.005)
     curvas = []
@@ -235,7 +237,7 @@ def _por_ventanas(P, L_de, sub, FC, n, K, tramas=128, margen=0.06):
         S = curvas[v] + mejor_prev
     i = int(np.argmax(S))
     # el desfase aproximado: dónde empieza la canción respecto a la primera ventana
-    return float(S[i] / np.sqrt(nv)), (M - (i - (nv - 1) * tramas)) * H + N
+    return float(S[i]), nv, (M - (i - (nv - 1) * tramas)) * H + N
 
 
 def simular_grabacion(audio: np.ndarray, frecuencia: int, seed: int = 7) -> np.ndarray:

@@ -12,6 +12,9 @@ on:
         default: calibrar
         type: choice
         options: [calibrar, banco, dedicados]
+      segundos:
+        description: "duración de las grabaciones para calibrar"
+        default: "30"
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ permissions:
 jobs:
   marca:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -34,7 +37,7 @@ jobs:
 
       - name: Calibrar la detección por ventanas
         if: inputs.tarea == 'calibrar'
-        run: python3 marca/calibrar.py --claves 192 --procesos 4
+        run: python3 marca/calibrar.py --claves 96 --procesos 4 --segundos ${{ inputs.segundos }}
 
       - name: Banco de ataques habituales (con colusión)
         if: inputs.tarea == 'banco'
