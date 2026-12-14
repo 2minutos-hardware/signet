@@ -29,7 +29,7 @@ def escribir_wav(ruta: str, audio: np.ndarray, frecuencia: int):
         w.writeframes(a_pcm(audio))
 
 
-def cancion_demo(segundos: float = 12.0, fr: int = 44100) -> np.ndarray:
+def cancion_demo(segundos: float = 20.0, fr: int = 44100) -> np.ndarray:
     """Una pequeña progresión de acordes con melodía y percusión, en estéreo.
 
     Los acordes y la melodía llevan armónicos y hay un charles y una caja

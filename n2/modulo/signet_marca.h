@@ -5,7 +5,7 @@
  *
  * Patchwork en casillas tiempo-frecuencia: STFT de N = 2048 muestras con salto
  * H = 1024 y ventana sen(pi n / N); en cada trama, 32 casillas de 8 bins (bins
- * 24 a 279) suben o bajan 1 dB según los chips
+ * 24 a 279) suben o bajan 0,75 dB según los chips
  *     SHA-256("signet-marca3" || W (32 bytes) || k en big-endian u32)
  * donde W es la clave de marca secreta del dispositivo, que da la tienda
  * cifrada para su clave D (SPEC 6.4): nadie más puede estampar su marca.

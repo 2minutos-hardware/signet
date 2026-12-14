@@ -278,7 +278,7 @@ bits and the three stereo decorrelation modes, with integer arithmetic only.
 
 Before the audio leaves the secure environment, the player adds a mark
 derived from its device ID. It is a patchwork in time-frequency tiles: the
-energy of small tiles of the spectrum goes up or down by 1 dB according to
+energy of small tiles of the spectrum goes up or down by 0.75 dB according to
 the device's chips. Because it lives in the energy of wide bands, not in the
 samples, it survives lossy compression, resampling, analogue re-recording and
 changes of speed or tempo of a few per cent; and because the chips depend on
@@ -294,16 +294,22 @@ transform of `N = 2048` samples, hop `H = 1024` and window
 `w(n) = sin(π n / N)`; frame `k` covers samples `[k·H − N, k·H)` of the song
 (zeros before its start). In every frame and channel, bins `24 + 8t` to
 `31 + 8t` (tile `t`; about 0.5 to 6 kHz at 44.1 kHz) are multiplied by
-`10^(±1/20)` according to chip `t`, the frame is resynthesised with the same
+`10^(±0.75/20)` according to chip `t`, the frame is resynthesised with the same
 window, and frames are overlap-added. All channels carry the same chips.
 Equivalently, the player adds to the audio the overlap-added difference
 `w · IFFT((g − 1) · FFT(w · x))`. The output may be delayed: the reference
 kernel and TA implementation works in integers, delays the output by `N`
 samples and flushes the last `N` at the end of the song; it matches the
 floating-point reference within one LSB. On the test music the mark sits
-about 27 dB below the music, as a small change of level in narrow bands
-rather than as added noise; whether it is audible has not yet been checked
-by listening tests (section 14).
+about 29 dB below the music, as a small change of level in narrow bands
+rather than as added noise.
+
+The strength of 0.75 dB comes from blind listening tests (ABX-style: for
+each of the seven songs, which of two 20-second excerpts carries the mark),
+by one listener on a Bluetooth speaker: at ±1 dB, 6 of 7 right (the mark
+was heard, as a slight loss of definition); at ±0.75 dB, 3 of 7; at
+±0.5 dB, 4 of 7 (chance). Tests with good headphones and more listeners
+are still needed (section 14); `marca/escuchar.py` generates them.
 
 **Detection (informative).** The store computes the candidate devices'
 watermark keys (6.4), takes the log-energy of each tile in the
@@ -323,29 +329,32 @@ a match above `z = 10`.
 
 Results on 30-second excerpts of seven freely licensed recordings (rock,
 orchestra, piano, pop with vocals, jazz, hip hop, electronic;
-`marca/banco.py`): every one is detected (z between 16 and 33) unaltered,
+`marca/banco.py`): every one is detected (z between 21 and 27) unaltered,
 after a simulated analogue re-recording, MP3 at 64 and 128 kbit/s, AAC
 128 kbit/s, Opus 32 and 64 kbit/s, Vorbis, resampling to 22.05 kHz, a 1 %
 speed change, a 3 % tempo change, cutting the first 10 seconds, equalisation,
-dynamic range compression, downmixing to mono, noise at 20 dB SNR, and MP3
-after re-recording.
+dynamic range compression, downmixing to mono, noise at 20 dB SNR (lowest
+z, 12.7), and MP3 after re-recording.
 
 Attacks that know the scheme (`marca/banco.py --dedicados`): random gains of
 up to ±3 dB on every marked tile, aligned with the watermark's own grid
-(which costs the attacker more quality than the watermark itself: 19.8 dB
-SNR against 26 dB), leave z almost unchanged (≥ 25.7). Speed changes of
-±5 % that jump every 1.5 s are detected in 7 of 7 songs (z 10.2 to 14.3),
-a slow ±2 % "wow" in 7 of 7 (z ≥ 12.5), and pitch shifts of +2 % and −3 %
-without tempo changes in 7 of 7 (z ≥ 23.2).
+(which costs the attacker more quality than the watermark itself: 20.4 dB
+SNR against 28.5 dB), leave z almost unchanged (≥ 20.4). Pitch shifts of
++2 % and −3 % without tempo changes are detected in 7 of 7 songs
+(z ≥ 17.9). Speed changes of ±5 % that jump every 1.5 s are detected in 4
+of 7 (z 7.7 to 10.9), and a slow ±2 % "wow" in 6 of 7 (z 9.5 to 13.8).
 
 Collusion is the weak point. Averaging two copies from different devices
-identifies both (z ≥ 14.7); averaging three identifies all three in 6 of 7
-songs; the median of three, in 5 of 7; keeping the minimum energy of each
-tile among three copies, in 7 of 7; the average of five, in none. These
-figures are for 30-second excerpts: z grows roughly with the square root of
-the length (one recording gave 31.7 at 30 s and 56 at 90 s), so a whole song
-resists more copies, but a group of several devices can still remove the
-watermark. Resisting collusion needs collusion-secure codes (for example,
+identifies both (z ≥ 11.2); averaging three identifies all three in only 2
+of 7 songs; the median of three, in 2 of 7; keeping the minimum energy of
+each tile among three copies, in 6 of 7; the average of five, in none.
+
+These figures are for 30-second excerpts: z grows roughly with the square
+root of the length (one recording gave 31.7 at 30 s and 56 at 90 s at
+±1 dB), so a whole song resists piecewise speed changes and collusion
+better, but a group of several devices can still remove the watermark.
+(At ±1 dB, which was audible, every attack above except collusion of three
+or more copies was detected in 7 of 7 songs.) Resisting collusion needs collusion-secure codes (for example,
 Tardos codes) and is left for later (section 14).
 
 ## 9. Player requirements (all levels)
@@ -986,8 +995,9 @@ characters plus a check character, in groups of four.
 - Re-sealing O after an SBAT policy change (10.6).
 - Letting a TPM without an EK certificate in NV (some firmware TPMs) supply
   its certificate from disk, and shipping known vendor intermediates.
-- Listening tests of the watermark and a psychoacoustic model to adapt its
-  strength; collusion-secure codes, so that several devices together cannot
+- Listening tests of the watermark with good headphones and several
+  listeners (so far, one listener on a Bluetooth speaker: 8.1), and a
+  psychoacoustic model to adapt its strength; collusion-secure codes, so that several devices together cannot
   remove the watermark.
 - A secure audio path for N1 on real hardware; Bluetooth at N1; and, at N2,
   registering the module's A2DP endpoint with BlueZ (the reference player

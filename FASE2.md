@@ -823,6 +823,30 @@ de la duración: 31,7 a 30 s y 56 a 90 s en una grabación), pero no lo
 resuelve. Haría falta un código resistente a la colusión (por ejemplo, de
 Tardos), que queda pendiente.
 
+## Escuchas a ciegas y fuerza de la marca
+
+Nadie había escuchado la marca. `marca/escuchar.py` genera, para cada una
+de las siete canciones, 20 s con y sin marca, y una prueba a ciegas: dos
+archivos, A y B, y solo uno lleva la marca (al azar; las soluciones, aparte).
+Adivinando, se acierta la mitad; 6 o 7 de 7 pasa solo 1 de cada 16 veces.
+
+El usuario la hizo con un altavoz Bluetooth (sin auriculares):
+
+| Fuerza | Aciertos | |
+|---|---|---|
+| ±1 dB (la de entonces) | 6 de 7 | se oía: «más flojo y menos puro», una pérdida de definición |
+| ±0,5 dB | 4 de 7 | azar |
+| ±0,75 dB | 3 de 7 | azar |
+
+Con los bancos de ataques en Actions para cada fuerza (`calibrar-marca.yml`
+con `alfa`), ±0,5 dB aguanta lo habitual pero no la velocidad a trozos ni
+la colusión de dos copias; ±0,75 dB aguanta todos los ataques habituales
+(17 de 17, z ≥ 12,7), el ruido en las casillas y el cambio de tono, y
+peor la velocidad a trozos (4 de 7), el «wow» (6 de 7) y la colusión de
+tres copias (2 de 7). **La marca pasa a ±0,75 dB** (`ALFA` en
+`signet/marca.py` y `generar_seno.py`, de donde sale `signet_seno.h` para el
+kernel y la TA). Falta una prueba con buenos auriculares y más oyentes.
+
 ## La MOK del dueño, antes de aprovisionar
 
 Una MOK inscrita después de aprovisionar ya no servía (el PCR 14 cambia y S

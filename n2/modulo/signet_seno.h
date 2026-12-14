@@ -178,8 +178,8 @@ static const s32 sl_seno[1025] = {
 	1073721611, 1073730454, 1073736771, 1073740561, 1073741824,
 };
 
-/* 10^(+-1.0/20) - 1 en Q30: lo que se suma a un bin de una casilla */
-#define SL_MARCA_SUBE	131016318
-#define SL_MARCA_BAJA	(-116768416)
+/* 10^(+-0.75/20) - 1 en Q30: lo que se suma a un bin de una casilla */
+#define SL_MARCA_SUBE	96834861
+#define SL_MARCA_BAJA	(-88824288)
 
 #endif

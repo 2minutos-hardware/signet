@@ -10,7 +10,7 @@ en el repositorio; esto solo hace falta si cambian N o ALFA.
 import math
 
 N = 2048
-ALFA = 1.0       # dB, como ALFA en signet/marca.py
+ALFA = 0.75      # dB, como ALFA en signet/marca.py
 Q = 1 << 30
 
 print("/* SPDX-License-Identifier: GPL-2.0 */")

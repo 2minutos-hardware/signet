@@ -61,13 +61,14 @@ TEE. No level asks the listener to buy a chip.
   happen inside.
 - **Forensic watermark.** A mark keyed by a per-device secret, which only the
   store and the device's secure environment know (so nobody else can stamp a
-  device's mark on other audio), is added to the output, as ±1 dB changes in
+  device's mark on other audio), is added to the output, as ±0.75 dB changes in
   the energy of small time-frequency tiles. Tested
   on seven freely licensed recordings of different genres, it survives
   analogue re-recording, MP3 and AAC, Opus down to 32 kbit/s, resampling,
   1 % speed and 3 % tempo changes, cutting the start, equalisation and noise
-  (z between 16 and 33, against at most ~7 for a device that didn't play it;
-  the threshold is 10). The kernel module and the trusted application add
+  (z between 12.7 and 27, against at most ~7 for a device that didn't play
+  it; the threshold is 10). In blind listening tests, ±1 dB could be heard
+  and ±0.75 dB could not (one listener, a Bluetooth speaker). The kernel module and the trusted application add
   it with integer arithmetic.
 
 ### N2 in more detail

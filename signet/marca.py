@@ -40,7 +40,7 @@ import numpy as np
 
 N, H = 2048, 1024
 B0, ANCHO, CASILLAS = 24, 8, 32
-ALFA = 1.0                  # dB
+ALFA = 0.75                 # dB (escuchas a ciegas: ±1 se oía, ±0,75 no; FASE2)
 UMBRAL = 10.0
 VENTANA = np.sin(np.pi * np.arange(N) / N)     # raíz de Hann periódica
 

@@ -50,7 +50,7 @@ def marca_c(x16, w=W):
 
 def main():
     subprocess.run(["make", "-s", "-C", AQUI, "prueba_marca"], check=True)
-    demo = audio.cancion_demo(12.0)
+    demo = audio.cancion_demo(20.0)
     x16 = np.round(demo * 32767).astype(np.int64)
 
     # 1. C frente a Python
